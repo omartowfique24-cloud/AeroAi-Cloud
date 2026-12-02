@@ -1,8 +1,10 @@
 import datetime
 import difflib
+import hashlib
 import io
 import math
 import os
+import queue
 import re
 import secrets
 import smtplib
@@ -10,13 +12,13 @@ import subprocess
 import sys
 import threading
 import time
+import urllib.parse
 import uuid
 import webbrowser
 from email.message import EmailMessage
 import requests
 import folium
 
-# Optional local AI engine (Ollama). It is available on the PC when Ollama# is installed and running; cloud deployment may use OLLAMA_HOST if configured.
 try:
     import ollama
     OLLAMA_SDK_AVAILABLE = True
@@ -26,12 +28,13 @@ except Exception:
 
 try:
     from google import genai as google_genai
+    from google.genai import types as genai_types
     GEMINI_SDK_AVAILABLE = True
 except Exception:
     google_genai = None
+    genai_types = None
     GEMINI_SDK_AVAILABLE = False
 
-# PDF Library Import
 try:
     from fpdf import FPDF
     PDF_AVAILABLE = True
@@ -67,7 +70,9 @@ try:
 except Exception:
     PYQT_AVAILABLE = False
 
-GEMINI_API_KEY = os.environ.get("GEMINI_API_KEY", "").strip()
+DEFAULT_GEMINI_API_KEY = "AQ.Ab8RN6L97mwWY2kRwbgGuhNYOohiqyXfn9ThYdRpE6N5J-Ux4A"
+GEMINI_API_KEY = (os.environ.get("GEMINI_API_KEY", "").strip() or DEFAULT_GEMINI_API_KEY)
+GEMINI_MODEL_NAME = "gemini-2.5-flash"
 VOICE_TIMEOUT = 5
 VOICE_PHRASE_LIMIT = 8
 DUPLICATE_COMMAND_SECONDS = 1.5
@@ -79,11 +84,69 @@ os.makedirs(UPLOAD_FOLDER, exist_ok=True)
 SECURITY_STATE = {
     "is_authenticated": True,
     "waiting_for_pin": False,
-    "secret_pin": os.environ.get("AERO_PIN", ""),
-    "user_phone": os.environ.get("AERO_ALERT_PHONE", "").strip(),
-    "user_email": os.environ.get("AERO_ALERT_EMAIL", "").strip(),
+    "secret_pin": os.environ.get("753698", ""),
+    "user_phone": os.environ.get("01708323751", "").strip(),
+    "user_email": os.environ.get("omartowfique24@gmail.com", "").strip(),
     "gmail_app_password": "",
 }
+
+OTP_LOCK = threading.Lock()
+VOICE_PASSPHRASE = os.environ.get("AERO_VOICE_PASSPHRASE", "aero unlock").strip().lower()
+OTP_TTL_SECONDS = 180
+UNLOCK_DURATION_SECONDS = 600
+ACTIVE_OTP_STATE = {
+    "code": None,
+    "expires_at": 0.0,
+    "verified_until": 0.0,
+    "face_captured": False,
+    "voice_verified": False,
+}
+
+def _check_voice_passphrase(phrase):
+    cleaned = re.sub(r"\s+", " ", str(phrase or "").strip().lower())
+    if not cleaned:
+        return False
+    return cleaned == VOICE_PASSPHRASE or VOICE_PASSPHRASE in cleaned
+
+def _issue_laptop_otp(face_captured=False, voice_verified=False):
+    code = f"{secrets.randbelow(1000000):06d}"
+    now = time.time()
+    with OTP_LOCK:
+        ACTIVE_OTP_STATE["code"] = code
+        ACTIVE_OTP_STATE["expires_at"] = now + OTP_TTL_SECONDS
+        ACTIVE_OTP_STATE["face_captured"] = bool(face_captured)
+        ACTIVE_OTP_STATE["voice_verified"] = bool(voice_verified)
+
+    alert_body = (
+        f"AeRo AI Laptop Control OTP: {code}\n"
+        f"Valid for {OTP_TTL_SECONDS} seconds. Do not share this code."
+    )
+    email_sent, _ = send_email_alert("AeRo Laptop Control OTP", alert_body)
+    sms_sent, _ = send_sms_alert(alert_body)
+    return code, {
+        "expires_in": OTP_TTL_SECONDS,
+        "email_sent": bool(email_sent),
+        "sms_sent": bool(sms_sent),
+    }
+
+def _verify_laptop_otp(otp_val):
+    cleaned = re.sub(r"\D", "", str(otp_val or "").strip())
+    now = time.time()
+    with OTP_LOCK:
+        expected = ACTIVE_OTP_STATE.get("code")
+        expires_at = ACTIVE_OTP_STATE.get("expires_at", 0.0)
+        if not expected or now > expires_at:
+            ACTIVE_OTP_STATE["code"] = None
+            return False, "OTP মেয়াদোত্তীর্ণ বা অনুপস্থিত। নতুন OTP পাঠাও।"
+        if not secrets.compare_digest(cleaned, str(expected)):
+            return False, "ভুল OTP। আবার চেষ্টা করো।"
+        ACTIVE_OTP_STATE["code"] = None
+        ACTIVE_OTP_STATE["verified_until"] = now + UNLOCK_DURATION_SECONDS
+        return True, "Laptop Control আনলক হয়েছে।"
+
+def _is_laptop_control_unlocked():
+    with OTP_LOCK:
+        return time.time() < ACTIVE_OTP_STATE.get("verified_until", 0.0)
 
 LAST_KNOWN_VILLAGE = {"name": None}
 CONNECTED_DEVICES = {}
@@ -91,20 +154,41 @@ LATEST_DEVICE_COORDS = {"lat": 23.8103, "lon": 90.4125, "label": "Default"}
 
 MALICIOUS_DOMAINS = [
     "free-gift", "win-prize", "hack", "phishing", "malware", "virus",
-    "lottery-winner", "claim-money", "secure-bank-login", "crypto-airdrop-free"
+    "lottery-winner", "claim-money", "secure-bank-login", "crypto-airdrop-free",
+    "crack-software", "keygen", "trojan", "ransomware", "spyware"
 ]
+
+DANGEROUS_FILE_EXTS = (".exe", ".bat", ".cmd", ".vbs", ".ps1", ".scr", ".msi", ".apk", ".reg")
+
+PUBLIC_CAMERA_LOCATIONS = [
+    {"area": "Dhaka - Shahbagh / Farmgate / Mohakhali", "type": "Public Traffic & City Cam", "stream_url": "https://www.youtube.com/embed/live_stream?channel=UCupvZG-5ko_eiXAupbDfxWw"},
+    {"area": "Rangpur - Station Road / Jahaj Company Mor", "type": "Public Road & City Monitor", "stream_url": "https://www.youtube.com/embed/live_stream?channel=UCupvZG-5ko_eiXAupbDfxWw"},
+    {"area": "Chattogram - Agrabad / GEC Circle", "type": "Public Traffic & Highway Cam", "stream_url": "https://www.youtube.com/embed/live_stream?channel=UCupvZG-5ko_eiXAupbDfxWw"},
+]
+
+def get_public_camera_directory():
+    lines = ["[AeRo PUBLIC TRAFFIC & CCTV CAMERA DIRECTORY]:"]
+    for idx, cam in enumerate(PUBLIC_CAMERA_LOCATIONS, 1):
+        lines.append(f"{idx}. {cam['area']} — {cam['type']}")
+    lines.append("• Note: শুধুমাত্র যেসব পাবলিক/ওপেন স্ট্রিম বা ক্যামেরা তথ্য উন্মুক্তভাবে শেয়ার করা আছে, সেগুলোই এখানে তালিকাভুক্ত।")
+    return "\n".join(lines)
 
 def scan_and_neutralize_threats(text_or_query):
-    url_pattern = re.compile(r'https?://[^\s]+|www\.[^\s]+')
-    for url in url_pattern.findall(text_or_query):
+    raw = str(text_or_query or "")
+    low = raw.lower()
+    url_pattern = re.compile(r'https?://[^\s]+|www\.[^\s]+', flags=re.IGNORECASE)
+    for url in url_pattern.findall(raw):
         if any(bad in url.lower() for bad in MALICIOUS_DOMAINS):
-            cleaned = text_or_query.replace(url, "[⚠️ AERO ANTIVIRUS: MALICIOUS LINK BLOCKED]")
+            cleaned = raw.replace(url, "[⚠️ AERO ANTIVIRUS: MALICIOUS LINK BLOCKED]")
             return False, cleaned, "Sir, a dangerous virus link was blocked by AeRo Antivirus!"
-    return True, text_or_query, None
+        if any(url.lower().endswith(ext) for ext in DANGEROUS_FILE_EXTS):
+            cleaned = raw.replace(url, "[⚠️ AERO ANTIVIRUS: RISKY EXECUTABLE LINK BLOCKED]")
+            return False, cleaned, "Sir, a risky executable download link was blocked by AeRo Antivirus!"
+    if any(ext in low for ext in DANGEROUS_FILE_EXTS) and any(k in low for k in ["open", "run", "khulo", "kholo", "চালু"]):
+        return False, raw, "Sir, opening executable/script files is blocked for your safety."
+    return True, raw, None
 
-CIRCULAR_SOURCES = [
-]
-
+CIRCULAR_SOURCES = []
 SENT_CIRCULAR_LINKS = set()
 
 
@@ -127,16 +211,30 @@ def send_email_alert(subject, body):
         return False, str(e)
 
 
-def send_sms_alert(message_text):
+def send_sms_alert(message_text, target_phone=""):
     sms_api_url = os.environ.get("SMS_API_URL", "").strip()
     sms_api_key = os.environ.get("SMS_API_KEY", "").strip()
-    phone = SECURITY_STATE.get("user_phone", "").strip()
-    if not sms_api_url or not sms_api_key or not phone:
-        return False, "SMS Gateway URL/API Key সেট করা নেই।"
+    raw_phone = (target_phone or SECURITY_STATE.get("user_phone", "") or "").strip()
+    phone = re.sub(r"[\s()-]", "", raw_phone)
+    if not sms_api_url:
+        return False, "SMS_API_URL সেট করা নেই।"
+    if not sms_api_key:
+        return False, "SMS_API_KEY সেট করা নেই।"
+    if not phone or not re.fullmatch(r"\+?[0-9]{7,15}", phone):
+        return False, "সঠিক ফোন নম্বর দিন।"
+    clean_msg = str(message_text or "").strip()[:480]
+    if not clean_msg:
+        return False, "SMS মেসেজ খালি রাখা যাবে না।"
     try:
+        headers = {"Content-Type": "application/json"}
+        sms_sender = os.environ.get("SMS_SENDER_ID", "").strip()
+        payload = {"to": phone, "api_key": sms_api_key, "message": clean_msg}
+        if sms_sender:
+            payload["sender_id"] = sms_sender
         res = requests.post(
             sms_api_url,
-            json={"to": phone, "api_key": sms_api_key, "message": message_text},
+            json=payload,
+            headers=headers,
             timeout=15,
         )
         return res.ok, f"HTTP {res.status_code}"
@@ -179,6 +277,7 @@ def circular_monitor_loop():
             print(f"Circular Monitor Loop Error: {e}")
         time.sleep(1800)
 
+
 def generate_study_pdf(topic, content):
     user_profile = os.environ.get("USERPROFILE", os.path.expanduser("~"))
     desktop_path = os.path.join(user_profile, "Desktop")
@@ -216,6 +315,7 @@ def generate_study_pdf(topic, content):
         print(f"PDF Generation Error: {e}")
         return False, str(e)
 
+
 def run_osint_lookup(target):
     phone_no = target.strip()
     clean_num = re.sub(r'[^0-9+]', '', phone_no)
@@ -246,46 +346,112 @@ def run_osint_lookup(target):
     )
     return result_text
 
+
+def _guess_mime_type(filename):
+    ext = os.path.splitext(str(filename or ""))[1].lower()
+    mapping = {
+        ".jpg": "image/jpeg",
+        ".jpeg": "image/jpeg",
+        ".png": "image/png",
+        ".gif": "image/gif",
+        ".webp": "image/webp",
+        ".mp4": "video/mp4",
+        ".webm": "video/webm",
+        ".mov": "video/quicktime",
+    }
+    return mapping.get(ext, "application/octet-stream")
+
+
+def inspect_media_social_presence(filename, context_hint=""):
+    safe_rel = os.path.basename(str(filename or ""))
+    full_path = os.path.join(UPLOAD_FOLDER, safe_rel)
+    if not safe_rel or not os.path.exists(full_path):
+        return "আপলোড করা মিডিয়া ফাইলটি সার্ভারে পাওয়া যায়নি।"
+
+    file_size = os.path.getsize(full_path)
+    with open(full_path, "rb") as f:
+        raw_bytes = f.read()
+    sha256_short = hashlib.sha256(raw_bytes).hexdigest()[:12]
+    mime_type = _guess_mime_type(safe_rel)
+
+    gemini_summary = ""
+    api_key = (os.environ.get("GEMINI_API_KEY", "").strip() or GEMINI_API_KEY or DEFAULT_GEMINI_API_KEY)
+    if GEMINI_SDK_AVAILABLE and api_key and google_genai is not None and genai_types is not None and mime_type.startswith("image/"):
+        try:
+            client = google_genai.Client(api_key=api_key)
+            prompt_txt = (
+                "Analyze this image objectively in Bengali/English concisely: describe visible objects, "
+                "text/handles/logos if any, and note that visual inspection alone cannot prove private or "
+                "unlinked social media accounts without public profile details."
+            )
+            if context_hint:
+                prompt_txt += f" User note: {context_hint}"
+            resp = client.models.generate_content(
+                model=GEMINI_MODEL_NAME,
+                contents=[
+                    genai_types.Part.from_bytes(data=raw_bytes[:4 * 1024 * 1024], mime_type=mime_type),
+                    prompt_txt,
+                ],
+            )
+            gemini_summary = (getattr(resp, "text", None) or "").strip()
+        except Exception as e:
+            gemini_summary = f"ভিজ্যুয়াল বিশ্লেষণ করা যায়নি ({e})।"
+
+    handle_candidates = re.findall(r"@([a-zA-Z0-9._-]{2,32})", f"{safe_rel} {context_hint}")
+    query_seed = handle_candidates[0] if handle_candidates else os.path.splitext(safe_rel)[0]
+    encoded_q = urllib.parse.quote_plus(query_seed)
+    platforms = [
+        ("Google", f"https://www.google.com/search?q={encoded_q}"),
+        ("Facebook", f"https://www.facebook.com/search/top/?q={encoded_q}"),
+        ("Instagram", f"https://www.google.com/search?q=site:instagram.com+{encoded_q}"),
+        ("TikTok", f"https://www.google.com/search?q=site:tiktok.com+{encoded_q}"),
+        ("LinkedIn", f"https://www.google.com/search?q=site:linkedin.com+{encoded_q}"),
+    ]
+
+    lines = [
+        "[AeRo MEDIA & SOCIAL PRESENCE CHECK]:",
+        f"• File: {safe_rel} ({file_size} bytes, SHA-256 prefix: {sha256_short})",
+    ]
+    if gemini_summary:
+        lines.append(f"• Visual Analysis: {gemini_summary}")
+    lines.append("• Public Reference Search Links:")
+    for pname, purl in platforms:
+        lines.append(f"  - {pname}: {purl}")
+    lines.append(
+        "• Account Verification Note: কোনো ছবি দেখে স্বয়ংক্রিয়ভাবে কারও গোপন বা লগইন-সুরক্ষিত সোশ্যাল মিডিয়া "
+        "অ্যাকাউন্ট আছে কি না তা নিশ্চিতভাবে যাচাই করা যায় না; পাবলিক নাম/ইউজারনেম দিলে পাবলিক রেফারেন্স যাচাই করা সহজ হয়।"
+    )
+    return "\n".join(lines)
+
+
 def get_prayer_times():
     return (
         "আজকের নামাজের সময়সূচি (রংপুর অঞ্চল):\n"
         "• ফজর: ৪:৪৮ AM | যোহর: ১২:৫৯ PM | আসর: ৪:৩৬ PM | মাগরিব: ৭:৩৬ PM | ইশা: ৯:০০ PM"
     )
 
+
 def _ask_gemini_fast(prompt, system_prompt):
-    api_key = os.environ.get("GEMINI_API_KEY", "").strip() or GEMINI_API_KEY
+    api_key = (os.environ.get("GEMINI_API_KEY", "").strip() or GEMINI_API_KEY or DEFAULT_GEMINI_API_KEY)
     if not GEMINI_SDK_AVAILABLE or not api_key or google_genai is None:
         return None
 
-    client = google_genai.Client(api_key=api_key)
-    last_err = None
+    try:
+        client = google_genai.Client(api_key=api_key)
+        resp = client.models.generate_content(
+            model=GEMINI_MODEL_NAME,
+            contents=f"{system_prompt}\n\nUser: {prompt}",
+        )
+        text = (getattr(resp, "text", None) or "").strip()
+        return text or None
+    except Exception as e:
+        print(f"Gemini error: {e}")
+        return None
 
-    for attempt in range(3):
-        try:
-            resp = client.models.generate_content(
-                model="gemini-3.8-flash",
-                contents=f"{system_prompt}\n\nUser: {prompt}",
-            )
-            text = (getattr(resp, "text", None) or "").strip()
-            if text:
-                return text
-        except Exception as e:
-            last_err = e
-            err_str = str(e)
-            if "503" in err_str or "UNAVAILABLE" in err_str:
-                time.sleep(1.5 * (attempt + 1))
-                continue
-            raise
-
-    if last_err:
-        raise last_err
-    return None
 
 def _ask_ollama(prompt, system_prompt=""):
-    """Query Ollama when reachable; defaults to the local PC's Ollama service."""
     if not OLLAMA_SDK_AVAILABLE or ollama is None:
         return None
-    # Render is a cloud host; localhost there is not the user's PC.
     if os.environ.get("RENDER") and not os.environ.get("OLLAMA_HOST"):
         return None
     host = os.environ.get("OLLAMA_HOST", "http://127.0.0.1:11434")
@@ -295,7 +461,7 @@ def _ask_ollama(prompt, system_prompt=""):
         "Answer clearly and concisely."
     )
     try:
-        client = ollama.Client(host=host, timeout=30)
+        client = ollama.Client(host=host, timeout=3)
         response = client.chat(model=model, messages=[
             {"role": "system", "content": persona},
             {"role": "user", "content": prompt},
@@ -307,23 +473,34 @@ def _ask_ollama(prompt, system_prompt=""):
         return None
 
 
-def ask_ai_brain(prompt, system_prompt=""):
+def _build_cloud_study_notes(topic, prompt):
+    notes = _ask_gemini_fast(
+        f"Write clear, structured study notes on: '{topic}'. Request: {prompt}",
+        "You are AeRo Study Notes generator. Give concise bullet points and key takeaways."
+    )
+    if notes:
+        return notes
+    local_notes = _ask_ollama(
+        f"Write clear, structured study notes on: '{topic}'.",
+        "You are AeRo Study Notes generator. Give concise bullet points and key takeaways."
+    )
+    return local_notes or f"Study notes on {topic}."
+
+
+def ask_ai_brain(prompt, system_prompt="", client_mode="auto"):
     try:
         low_p = (prompt or "").lower()
         if any(k in low_p for k in ["prayer", "namaz", "namazer somoy", "নামাজ"]):
             return get_prayer_times()
+
+        if any(k in low_p for k in ["cctv", "camera locations", "kothai kothai camera", "কই কই ক্যামেরা", "কোথায় কোথায় ক্যামেরা", "traffic camera"]):
+            return get_public_camera_directory()
 
         if any(k in low_p for k in ["circular", "সার্কুলার", "বাহিনী"]):
             alerts = check_force_job_circulars()
             if alerts:
                 return "নতুন সার্কুলার পাওয়া গেছে ও ইমেইল/SMS-এ পাঠানো হয়েছে:\n" + "\n".join(alerts)
             return "সার্কুলার স্ক্যান সম্পন্ন হয়েছে। নতুন কোনো লিংক পাওয়া যায়নি বা CIRCULAR_SOURCES খালি।"
-
-        api_key = os.environ.get("GEMINI_API_KEY", "").strip() or GEMINI_API_KEY
-        if not GEMINI_SDK_AVAILABLE or google_genai is None:
-            return "Gemini SDK পাওয়া যায়নি। requirements.txt-এ google-genai ইনস্টল করে Redeploy দাও।"
-        if not api_key:
-            return "GEMINI_API_KEY সেট করা নেই। Render Environment-এ GEMINI_API_KEY বসিয়ে Redeploy দাও।"
 
         if "pdf" in low_p:
             topic = re.sub(
@@ -334,6 +511,10 @@ def ask_ai_brain(prompt, system_prompt=""):
             ).strip()
             if not topic:
                 topic = "General Study Topic"
+
+            if client_mode == "phone" or os.environ.get("RENDER"):
+                return _build_cloud_study_notes(topic, prompt)
+
             study_prompt = f"Write concise study notes on: '{topic}'."
             notes = _ask_gemini_fast(study_prompt, "Write concise, structured study notes.") or f"Study notes on {topic}."
             ok, path_or_err = generate_study_pdf(topic, notes)
@@ -346,9 +527,15 @@ def ask_ai_brain(prompt, system_prompt=""):
         )
         sys_instruction = system_prompt or default_persona
 
+        if client_mode == "phone" or os.environ.get("RENDER"):
+            gem_reply = _ask_gemini_fast(prompt, sys_instruction)
+            if gem_reply:
+                return gem_reply
+            local_reply = _ask_ollama(prompt, sys_instruction)
+            if local_reply:
+                return local_reply
+            return f"ওমর, '{prompt}' মেসেজটি পেয়েছি। এখন ক্লাউড বা লোকাল AI অফলাইন/ব্যস্ত আছে।"
 
-        # Desktop/local mode prefers Ollama. Render/cloud falls back to Gemini,
-        # unless a remotely reachable Ollama endpoint is explicitly configured.
         local_reply = _ask_ollama(prompt, sys_instruction)
         if local_reply:
             return local_reply
@@ -356,14 +543,14 @@ def ask_ai_brain(prompt, system_prompt=""):
         gem_reply = _ask_gemini_fast(prompt, sys_instruction)
         if gem_reply:
             return gem_reply
-        return "Gemini থেকে খালি রেসপন্স এসেছে, আবার চেষ্টা করো।"
+
+        return f"ওমর, '{prompt}' মেসেজটি পেয়েছি। লোকাল Ollama চালু করলে বা সঠিক Gemini API Key দিলে সরাসরি পূর্ণ AI উত্তর পাবে।"
     except Exception as e:
-        if "503" in str(e) or "UNAVAILABLE" in str(e):
-            return "ওমর, Gemini সার্ভারে এখন সাময়িক চাপ আছে (503), কয়েক সেকেন্ড পর আবার পাঠাও।"
-        return f"Gemini Error: {e}"
-    
+        return f"AI Error: {e}"
+
+
 command_worker_running = True
-tts_lock = threading.Lock()
+tts_queue = queue.Queue()
 duplicate_lock = threading.Lock()
 last_command_text = ""
 last_command_time = 0.0
@@ -381,26 +568,44 @@ if not PYQT_AVAILABLE:
     comm.update_status = type('obj', (object,), {'emit': lambda self, x: None})()
     comm.update_subtitle = type('obj', (object,), {'emit': lambda self, x: None})()
 
-def speak_background(text):
-    if not text or not DESKTOP_LIBS_AVAILABLE:
+def _tts_worker_loop():
+    if not DESKTOP_LIBS_AVAILABLE:
         return
-    with tts_lock:
+    engine = None
+    try:
+        engine = pyttsx3.init()
+        engine.setProperty('rate', 175)
+    except Exception as e:
+        print(f"TTS Init Error: {e}")
+        return
+    while command_worker_running:
         try:
-            engine = pyttsx3.init()
-            engine.setProperty('rate', 175)
-            engine.say(str(text).strip())
+            msg = tts_queue.get(timeout=0.5)
+            if not msg:
+                continue
+            engine.say(msg)
             engine.runAndWait()
+        except queue.Empty:
+            continue
         except Exception as e:
-            print(f"TTS Error: {e}")
+            print(f"TTS Speak Error: {e}")
+
+if DESKTOP_LIBS_AVAILABLE:
+    threading.Thread(target=_tts_worker_loop, daemon=True).start()
 
 def speak(text):
     if not text:
         return
-    text = str(text).strip()
-    print(f"AERO AI: {text}")
-    comm.update_subtitle.emit(f"AERO AI: {text}")
+    clean_text = str(text).strip()
+    print(f"AERO AI: {clean_text}")
+    comm.update_subtitle.emit(f"AERO AI: {clean_text}")
     if DESKTOP_LIBS_AVAILABLE:
-        threading.Thread(target=speak_background, args=(text,), daemon=True).start()
+        while tts_queue.qsize() > 2:
+            try:
+                tts_queue.get_nowait()
+            except queue.Empty:
+                break
+        tts_queue.put(clean_text[:250])
 
 WEBSITES_MAP = {
     "youtube": "https://www.youtube.com",
@@ -413,8 +618,29 @@ WEBSITES_MAP = {
     "github": "https://github.com",
     "vscode": "https://code.visualstudio.com",
     "netflix": "https://www.netflix.com",
-    "spotify": "https://open.spotify.com"
+    "spotify": "https://open.spotify.com",
+    "linkedin": "https://www.linkedin.com",
+    "x": "https://x.com",
+    "twitter": "https://x.com",
+    "reddit": "https://www.reddit.com",
+    "wikipedia": "https://www.wikipedia.org",
+    "gmail": "https://mail.google.com",
 }
+
+def _resolve_website_url(target_name):
+    cleaned = re.sub(r"^(https?://|www\.)", "", (target_name or "").strip().lower()).strip("/")
+    if not cleaned:
+        return None, None
+    if cleaned in WEBSITES_MAP:
+        return cleaned, WEBSITES_MAP[cleaned]
+    close = difflib.get_close_matches(cleaned, WEBSITES_MAP.keys(), n=1, cutoff=0.78)
+    if close:
+        return close[0], WEBSITES_MAP[close[0]]
+    if "." in cleaned and re.fullmatch(r"[a-z0-9.-]+\.[a-z]{2,10}", cleaned):
+        return cleaned, f"https://{cleaned}"
+    if re.fullmatch(r"[a-z0-9-]{2,30}", cleaned):
+        return cleaned, f"https://www.{cleaned}.com"
+    return None, None
 
 def control_laptop(query_text):
     if not DESKTOP_LIBS_AVAILABLE:
@@ -422,60 +648,65 @@ def control_laptop(query_text):
     low_q = query_text.lower().strip()
     user_profile = os.environ.get("USERPROFILE", os.path.expanduser("~"))
     try:
+        if any(k in low_q for k in ["camera location", "cctv location", "where are cameras", "কোথায় ক্যামেরা", "কই ক্যামেরা"]):
+            speak("Showing public camera locations, sir.")
+            return True, get_public_camera_directory()
+
         if "call" in low_q or "phone call" in low_q or "dial" in low_q:
             words = query_text.split()
             phone_number = next((w for w in words if w.isdigit() or w.startswith("+")), "")
             if phone_number:
                 speak(f"Calling {phone_number}, sir.")
                 subprocess.Popen(f"adb shell am start -a android.intent.action.CALL -d tel:{phone_number}", shell=True)
-                return True, None
+                return True, "Call command sent, sir."
             else:
                 speak("Sir, please provide a valid phone number to call.")
-                return True, None
+                return True, "Please provide a valid phone number to call."
 
         if "cut call" in low_q or "end call" in low_q or "disconnect call" in low_q:
             speak("Disconnecting the call, sir.")
             subprocess.Popen("adb shell input keyevent KEYCODE_ENDCALL", shell=True)
-            return True, None
+            return True, "Call disconnected, sir."
 
-        if "close" in low_q:
-            if "youtube" in low_q or "spotify" in low_q:
+        if any(w in low_q for w in ["close", "bondho", "বন্ধ"]):
+            target_raw = re.sub(r"\b(close|bondho|বন্ধ|koro|kor|tab|window|website|site)\b", "", low_q).strip()
+            if not target_raw or target_raw in {"this", "eta", "aita", "it"}:
                 pyautogui.hotkey("ctrl", "w")
-                speak("Closed tab, sir.")
-                return True, None
-            search_term = low_q.replace("close", "").strip()
-            if search_term:
-                if re.fullmatch(r"[a-zA-Z0-9_.-]{1,80}", search_term):
-                    subprocess.Popen(["taskkill", "/f", "/im", f"{search_term}.exe"], shell=False)
-                    speak(f"Close request sent for {search_term}, sir.")
-                else:
-                    speak("Invalid application name.")
-            else:
-                pyautogui.hotkey("alt", "f4")
-                speak("Window closed, sir.")
-            return True, None
+                speak("Closed current tab, sir.")
+                return True, "Closed current tab, sir."
+            site_key, _ = _resolve_website_url(target_raw)
+            if site_key:
+                pyautogui.hotkey("ctrl", "w")
+                speak(f"Closed {site_key} tab, sir.")
+                return True, f"Closed {site_key} tab, sir."
+            if re.fullmatch(r"[a-zA-Z0-9_.-]{1,80}", target_raw):
+                subprocess.Popen(["taskkill", "/f", "/im", f"{target_raw}.exe"], shell=False)
+                speak(f"Close request sent for {target_raw}, sir.")
+                return True, f"Close request sent for {target_raw}, sir."
+            pyautogui.hotkey("alt", "f4")
+            speak("Window closed, sir.")
+            return True, "Window closed, sir."
 
-        aliases = {"yt": "youtube", "youtub": "youtube", "fb": "facebook", "insta": "instagram", "wa": "whatsapp"}
+        aliases = {"yt": "youtube", "youtub": "youtube", "fb": "facebook", "insta": "instagram", "wa": "whatsapp", "linked": "linkedin"}
         for alias, target in aliases.items():
             if re.search(rf"\b{alias}\b", low_q):
                 webbrowser.open(WEBSITES_MAP[target])
                 speak(f"Opening {target} for you, sir.")
-                return True, WEBSITES_MAP[target]
+                return True, f"Opening {target} for you, sir."
+
+        if any(k in low_q for k in ["open ", "khulo", "kholo", "খোলো", "খুলো"]):
+            clean_target = re.sub(r"\b(open|khulo|kholo|খোলো|খুলো|website|site|please|amar)\b", "", low_q).strip()
+            site_key, site_url = _resolve_website_url(clean_target)
+            if site_url:
+                webbrowser.open(site_url)
+                speak(f"Opening {site_key} for you, sir.")
+                return True, f"Opening {site_key} ({site_url}) for you, sir."
 
         for key, url in WEBSITES_MAP.items():
-            if key in low_q:
+            if re.search(rf"\b{re.escape(key)}\b", low_q):
                 webbrowser.open(url)
                 speak(f"Opening {key} for you, sir.")
-                return True, url
-
-        words = low_q.replace("open", "").strip().split()
-        for w in words:
-            match = difflib.get_close_matches(w, WEBSITES_MAP.keys(), n=1, cutoff=0.75)
-            if match:
-                key = match[0]
-                webbrowser.open(WEBSITES_MAP[key])
-                speak(f"Opening {key} for you, sir.")
-                return True, WEBSITES_MAP[key]
+                return True, f"Opening {key} for you, sir."
 
         if "open" in low_q and not any(w in low_q for w in ["youtube", "spotify", "google", "desktop"]):
             search_term = low_q.replace("open", "").strip()
@@ -489,31 +720,31 @@ def control_laptop(query_text):
             if found_path:
                 os.startfile(found_path)
                 speak(f"Opening {search_term}, sir.")
-                return True, None
+                return True, f"Opening {search_term}, sir."
             else:
                 try:
                     os.startfile(search_term)
                     speak(f"Opening {search_term}, sir.")
-                    return True, None
+                    return True, f"Opening {search_term}, sir."
                 except Exception:
                     speak(f"Sorry sir, could not find {search_term}.")
-                    return True, None
+                    return True, f"Sorry sir, could not find {search_term}."
 
         if "screenshot" in low_q:
             shot_path = os.path.join(user_profile, "Desktop", "screenshot.png")
             pyautogui.screenshot(shot_path)
             speak("Screenshot saved on Desktop, sir.")
-            return True, None
+            return True, "Screenshot saved on Desktop, sir."
 
-        if "volume up" in low_q:
+        if "volume up" in low_q or "barhao" in low_q:
             pyautogui.press("volumeup", presses=5, interval=0.05)
             speak("Volume increased, sir.")
-            return True, None
+            return True, "Volume increased, sir."
 
-        if "volume down" in low_q:
+        if "volume down" in low_q or "komao" in low_q:
             pyautogui.press("volumedown", presses=5, interval=0.05)
             speak("Volume decreased, sir.")
-            return True, None
+            return True, "Volume decreased, sir."
     except Exception as e:
         print(f"Desktop Control Error: {e}")
     return False, None
@@ -556,9 +787,11 @@ def voice_listener_loop():
                 if not is_safe:
                     speak(threat_msg)
                     continue
-                handled, _ = control_laptop(cleaned)
+                handled, action_reply = control_laptop(cleaned)
                 if not handled:
-                    speak(ask_ai_brain(cleaned))
+                    speak(ask_ai_brain(cleaned, client_mode="pc"))
+                elif action_reply:
+                    speak(action_reply)
         except sr.WaitTimeoutError:
             comm.update_status.emit("ONLINE")
         except Exception:
@@ -619,9 +852,11 @@ class HologramHUD(QMainWindow):
         if not is_safe:
             speak(threat_msg)
             return
-        handled, _ = control_laptop(cleaned)
+        handled, action_reply = control_laptop(cleaned)
         if not handled:
-            speak(ask_ai_brain(cleaned))
+            speak(ask_ai_brain(cleaned, client_mode="pc"))
+        elif action_reply:
+            speak(action_reply)
 
     def update_animation(self):
         self.angle = (self.angle + 6.0) % 360
@@ -640,9 +875,11 @@ class HologramHUD(QMainWindow):
         painter.setRenderHint(QPainter.Antialiasing)
         cx, cy = 250, 280
         center = QPoint(cx, cy)
-        painter.setPen(QPen(QColor(0, 240, 255, 120), 1.5, Qt.DashLine))
-        painter.drawEllipse(center, 210, 210)
-        painter.setPen(QPen(QColor(0, 240, 255, 180), 2))
+
+        painter.setPen(QPen(QColor(0, 240, 255, 110), 1.5, Qt.DashLine))
+        painter.drawEllipse(center, 210, 145)
+        painter.drawEllipse(center, 130, 210)
+        painter.setPen(QPen(QColor(0, 240, 255, 185), 2))
         painter.drawEllipse(center, 180, 180)
         rad = math.radians(self.angle)
         painter.setBrush(QBrush(QColor(255, 0, 127)))
@@ -664,195 +901,562 @@ class HologramHUD(QMainWindow):
         painter.drawText(cx - 235, cy + 80, time_str)
 
 
-
 HTML_INTERFACE = """<!DOCTYPE html>
 <html>
 <head>
-    <title>AeRo Ai - Autonomous Terminal, Study PDF & 3D Village GPS</title>
+    <title>AeRo Ai - Gemini Focus Workspace, Cloud & Laptop Control</title>
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <style>
         * { box-sizing: border-box; }
-        body { background-color: #0b141a; color: #e9edef; font-family: 'Segoe UI', sans-serif; margin: 0; padding: 10px; display: flex; justify-content: center; align-items: center; min-height: 100vh; }
-        .app-container { display: flex; width: 1320px; max-width: 100%; height: 93vh; gap: 10px; }
-        .sidebar { width: 270px; background: #111b21; border: 1px solid #1f2c34; border-radius: 14px; display: flex; flex-direction: column; padding: 14px; }
-        .sidebar-header { display: flex; justify-content: space-between; align-items: center; margin-bottom: 12px; border-bottom: 1px solid #222d34; padding-bottom: 10px; }
-        .sidebar-title { color: #00a884; font-size: 15px; font-weight: bold; }
-        .new-chat-btn { background: #00a884; color: #fff; border: none; padding: 6px 10px; border-radius: 8px; font-size: 12px; font-weight: bold; cursor: pointer; }
-        .new-chat-btn:hover { background: #008f6f; }
-        .history-list { flex: 1; overflow-y: auto; display: flex; flex-direction: column; gap: 6px; }
-        .history-item { background: #1d2b33; padding: 8px 10px; border-radius: 8px; font-size: 13px; color: #d1d7db; display: flex; justify-content: space-between; align-items: center; border: 1px solid #263742; }
-        .history-text { flex: 1; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; cursor: pointer; }
-        .history-text:hover { color: #00a884; }
-        .delete-btn { background: transparent; border: none; color: #8696a0; cursor: pointer; font-size: 14px; padding: 0 4px; }
-        .delete-btn:hover { color: #ff4d4d; }
-        .main-workspace { flex: 1; display: flex; flex-direction: column; gap: 10px; min-width: 0; }
-        .header-card { background: #111b21; border: 1px solid #1f2c34; border-radius: 14px; padding: 10px 14px; display: flex; justify-content: space-between; align-items: center; }
-        .logo-area { display: flex; align-items: center; gap: 12px; }
-        .logo-img { height: 38px; width: 38px; border-radius: 50%; border: 1.5px solid #00a884; object-fit: cover; }
-        .logo-text-group h1 { margin: 0; font-size: 20px; color: #00a884; }
-        .logo-text-group p { margin: 2px 0 0 0; font-size: 10px; color: #8696a0; letter-spacing: 2px; }
-        .telemetry-bar { display: flex; gap: 8px; font-size: 12px; font-weight: bold; color: #00a884; }
-        .tele-badge { background: #1d2b33; padding: 5px 9px; border-radius: 8px; border: 1px solid #263742; }
-        .workspace { display: flex; width: 100%; gap: 10px; flex: 1; min-height: 0; }
-        .chat-card { background: #111b21; border: 1px solid #1f2c34; border-radius: 14px; padding: 12px; flex: 1; display: flex; flex-direction: column; min-height: 0; gap: 8px; }
-        #log { color: #e9edef; font-size: 14px; background: #0b141a; padding: 10px; border-radius: 10px; flex: 1; overflow-y: auto; border: 1px solid #222d34; display: flex; flex-direction: column; gap: 7px; }
-        .log-msg { padding: 7px 10px; border-radius: 8px; max-width: 90%; word-break: break-word; line-height: 1.45; }
-        .user-msg { background: #005c4b; align-self: flex-end; color: #fff; }
-        .ai-msg { background: #1d2b33; align-self: flex-start; color: #39ff14; border: 1px solid #263742; white-space: pre-line; }
-        .aero-search-container { display: flex; align-items: center; gap: 8px; background: #1d2b33; border-radius: 10px; padding: 6px 10px; border: 1px solid #263742; }
-        .aero-search-input { flex: 1; background: transparent; border: none; color: #e9edef; font-size: 14px; outline: none; }
-        .upload-btn { background: #263742; color: #00f0ff; border: 1px solid #00a884; padding: 6px 10px; border-radius: 8px; font-size: 12px; font-weight: bold; cursor: pointer; }
-        .upload-btn:hover { background: #00a884; color: #000; }
-        .btn-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; }
-        button { background: #00a884; color: #fff; border: none; padding: 8px; border-radius: 8px; font-weight: bold; font-size: 12px; cursor: pointer; }
-        button:hover { background: #008f6f; }
-        #mic-btn { background: #ea0038; }
-        .control-panel { background: #111b21; border: 1px solid #1f2c34; border-radius: 14px; padding: 12px; width: 350px; display: flex; flex-direction: column; gap: 8px; }
-        .panel-title { color: #00a884; font-size: 14px; font-weight: bold; border-bottom: 1px solid #222d34; padding-bottom: 6px; }
-        .osint-input-group { display: flex; gap: 6px; }
-        .osint-input { flex: 1; background: #0b141a; border: 1px solid #263742; color: #00a884; padding: 6px 8px; border-radius: 7px; font-size: 12px; }
-        .media-preview { flex: 1; background: #0b141a; border: 1.5px dashed #263742; border-radius: 10px; display: flex; flex-direction: column; align-items: center; justify-content: center; text-align: center; color: #8696a0; font-size: 12px; padding: 8px; overflow: hidden; min-height: 200px; }
-        .devices-box { background: #0b141a; border: 1px solid #222d34; border-radius: 10px; padding: 8px; font-size: 12px; max-height: 110px; overflow-y: auto; color: #d1d7db; }
-        .device-row { padding: 4px 0; border-bottom: 1px dashed #222d34; }
-
-        /* Phone/tablet layout: keep every panel inside the viewport */
-        html { width: 100%; min-width: 0; }
-        body { width: 100%; max-width: 100vw; overflow-x: hidden; }
-        .app-container, .main-workspace, .workspace, .chat-card, .control-panel { min-width: 0; }
-        .logo-mark { display:flex; align-items:center; justify-content:center; background:linear-gradient(145deg,#00a884,#0877a8); color:#06151b; font-size:22px; font-weight:900; text-shadow:none; }
-        @media (max-width: 768px) {
-            body { padding: 6px; align-items: flex-start; min-height: 100dvh; }
-            .app-container { flex-direction: column; height: auto; min-height: 0; width: 100%; gap: 8px; }
-            .sidebar { width: 100%; max-height: 180px; padding: 10px; }
-            .history-list { max-height: 78px; }
-            .sidebar, .control-panel, .main-workspace, .chat-card { width: 100%; }
-            .main-workspace { gap: 8px; }
-            .header-card { flex-direction: row; flex-wrap: wrap; align-items: center; gap: 10px; padding: 10px; }
-            .logo-area { gap: 9px; }
-            .logo-img { width: 42px; height: 42px; flex: 0 0 42px; }
-            .logo-text-group h1 { font-size: 20px; }
-            .logo-text-group p { font-size: 9px; letter-spacing: 1.2px; }
-            .telemetry-bar { flex-wrap: wrap; gap: 5px; width: 100%; }
-            .tele-badge { padding: 5px 7px; font-size: 11px; }
-            .workspace { flex-direction: column; gap: 8px; }
-            .chat-card { padding: 9px; min-height: 0; }
-            #log { min-height: 240px; max-height: 42vh; font-size: 13px; padding: 8px; }
-            .log-msg { max-width: 100%; font-size: 14px; overflow-wrap: anywhere; }
-            .aero-search-container { gap: 7px; padding: 6px; flex-wrap: nowrap; }
-            .upload-btn { flex: 0 0 92px; min-height: 44px; padding: 6px; font-size: 11px; }
-            .aero-search-input { min-width: 0; width: 0; font-size: 14px; }
-            .btn-grid { grid-template-columns: repeat(2, minmax(0,1fr)); gap: 7px; }
-            .btn-grid button { min-height: 48px; font-size: 12px; padding: 9px 5px; }
-            .control-panel { padding: 10px; gap: 8px; }
-            .panel-title { font-size: 13px; overflow-wrap: anywhere; }
-            .osint-input-group { gap: 5px; }
-            .osint-input { min-width: 0; font-size: 14px; min-height: 42px; }
-            .osint-input-group button { min-height: 42px; white-space: nowrap; }
-            .media-preview { min-height: 170px; }
-            .devices-box { max-height: 140px; }
-            .control-panel > button { min-height: 44px; }
+        html, body {
+            width: 100%;
+            min-width: 0;
+            height: 100%;
+            margin: 0;
+            padding: 0;
+            background-color: #131314;
+            color: #e3e3e3;
+            font-family: 'Segoe UI', system-ui, -apple-system, sans-serif;
+            overflow-x: hidden;
         }
-        @media (max-width: 380px) {
-            body, .app-container, .main-workspace, .workspace, .chat-card, .control-panel { overflow-x: clip; }
-            .header-card, .aero-search-container, .osint-input-group { max-width: 100%; }
-            .header-card { flex-direction: column; align-items: flex-start; }
-            .telemetry-bar { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
-            .tele-badge { min-width: 0; text-align: center; overflow-wrap: anywhere; }
-            .aero-search-input { flex: 1 1 auto; min-width: 0; }
-            .osint-input-group { display: flex; }
-            .osint-input-group button { flex: 0 0 auto; }
-            .btn-grid { grid-template-columns: repeat(2, minmax(0,1fr)); }
-            .upload-btn { flex-basis: 82px; }
-            .logo-text-group p { letter-spacing: .8px; }
+        .gemini-shell {
+            display: flex;
+            min-height: 100vh;
+            height: 100vh;
+            width: 100%;
+            max-width: 100vw;
+            overflow: hidden;
         }
-        @media (min-width: 769px) and (max-width: 1100px) {
-            .app-container { width: 100%; }
-            .control-panel { width: 300px; }
+        .left-rail {
+            width: 270px;
+            background: #1e1f20;
+            border-right: 1px solid #2d2f31;
+            display: flex;
+            flex-direction: column;
+            padding: 14px 12px;
+            gap: 10px;
+            flex-shrink: 0;
+            min-height: 0;
+            overflow-y: auto;
+        }
+        .rail-top {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: 8px;
+        }
+        .brand-pill {
+            display: flex;
+            align-items: center;
+            gap: 10px;
+        }
+        .brand-mark {
+            width: 34px;
+            height: 34px;
+            border-radius: 50%;
+            background: linear-gradient(135deg, #4c8df6, #9b72cb, #d96570);
+            color: #fff;
+            font-weight: 800;
+            font-size: 16px;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+        }
+        .brand-title { font-size: 17px; font-weight: 700; color: #f0f4f9; }
+        .brand-sub { font-size: 10px; color: #9aa0a6; letter-spacing: 0.8px; }
+        .new-chat-pill {
+            background: #282a2c;
+            color: #e3e3e3;
+            border: 1px solid #3c4043;
+            border-radius: 20px;
+            padding: 8px 14px;
+            font-size: 13px;
+            font-weight: 600;
+            cursor: pointer;
+            text-align: left;
+        }
+        .new-chat-pill:hover { background: #333537; }
+        .section-label {
+            font-size: 11px;
+            font-weight: 700;
+            color: #9aa0a6;
+            letter-spacing: 0.6px;
+            margin-top: 6px;
+            padding: 0 4px;
+        }
+        .history-list {
+            flex: 1;
+            min-height: 90px;
+            overflow-y: auto;
+            display: flex;
+            flex-direction: column;
+            gap: 5px;
+            max-height: 240px;
+        }
+        .history-item {
+            background: transparent;
+            padding: 8px 10px;
+            border-radius: 18px;
+            font-size: 13px;
+            color: #e3e3e3;
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+        }
+        .history-item:hover { background: #282a2c; }
+        .history-item.active-session {
+            background: #2b3446;
+            color: #d3e3fd;
+            font-weight: 600;
+        }
+        .history-text {
+            flex: 1;
+            white-space: nowrap;
+            overflow: hidden;
+            text-overflow: ellipsis;
+            cursor: pointer;
+        }
+        .delete-btn {
+            background: transparent;
+            border: none;
+            color: #9aa0a6;
+            cursor: pointer;
+            font-size: 13px;
+            padding: 0 4px;
+        }
+        .delete-btn:hover { color: #f28b82; }
+        .sms-box {
+            background: #131314;
+            border: 1px solid #2d2f31;
+            border-radius: 14px;
+            padding: 10px;
+            display: flex;
+            flex-direction: column;
+            gap: 7px;
+            flex-shrink: 0;
+        }
+        .sms-box input, .sms-box textarea {
+            width: 100%;
+            background: #1e1f20;
+            border: 1px solid #3c4043;
+            border-radius: 10px;
+            color: #e3e3e3;
+            padding: 7px 9px;
+            font-size: 12px;
+            font-family: inherit;
+            outline: none;
+        }
+        .sms-box textarea { resize: none; height: 54px; }
+        .btn-accent {
+            background: #a8c7fa;
+            color: #062e6f;
+            border: none;
+            border-radius: 18px;
+            padding: 8px 12px;
+            font-size: 12px;
+            font-weight: 700;
+            cursor: pointer;
+        }
+        .btn-accent:hover { background: #c2e7ff; }
+        .btn-ghost {
+            background: #282a2c;
+            color: #e3e3e3;
+            border: 1px solid #3c4043;
+            border-radius: 18px;
+            padding: 7px 12px;
+            font-size: 12px;
+            font-weight: 600;
+            cursor: pointer;
+        }
+        .btn-ghost:hover { background: #333537; }
+        .btn-danger {
+            background: #5c1f24;
+            color: #f8b4b4;
+            border: 1px solid #8c2d35;
+            border-radius: 18px;
+            padding: 7px 12px;
+            font-size: 12px;
+            font-weight: 600;
+            cursor: pointer;
+        }
+        .center-stage {
+            flex: 1;
+            display: flex;
+            flex-direction: column;
+            min-width: 0;
+            min-height: 0;
+            background: #131314;
+            overflow: hidden;
+        }
+        .top-bar {
+            display: flex;
+            align-items: center;
+            justify-content: flex-end;
+            flex-wrap: wrap;
+            gap: 8px;
+            padding: 10px 18px;
+            border-bottom: 1px solid #222426;
+            flex-shrink: 0;
+        }
+        .status-pills {
+            display: flex;
+            flex-wrap: wrap;
+            gap: 6px;
+            align-items: center;
+        }
+        .pill {
+            background: #1e1f20;
+            border: 1px solid #2d2f31;
+            color: #c4c7c5;
+            padding: 4px 10px;
+            border-radius: 16px;
+            font-size: 11px;
+            font-weight: 600;
+        }
+        .chat-stream-wrap {
+            flex: 1;
+            min-height: 0;
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            padding: 16px 16px 10px;
+            overflow: hidden;
+        }
+        #log {
+            width: 100%;
+            max-width: 820px;
+            flex: 1;
+            min-height: 0;
+            height: 100%;
+            display: flex;
+            flex-direction: column;
+            gap: 12px;
+            overflow-y: auto;
+            padding-bottom: 12px;
+        }
+        .log-msg {
+            padding: 11px 15px;
+            border-radius: 16px;
+            line-height: 1.5;
+            font-size: 14px;
+            word-break: break-word;
+            flex-shrink: 0;
+        }
+        .user-msg {
+            background: #282a2c;
+            color: #f0f4f9;
+            align-self: flex-end;
+            max-width: 82%;
+        }
+        .ai-msg {
+            background: #1e1f20;
+            color: #e3e3e3;
+            border: 1px solid #2d2f31;
+            align-self: flex-start;
+            max-width: 92%;
+            white-space: pre-line;
+        }
+        .composer-wrap {
+            width: 100%;
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            padding: 8px 16px 14px;
+            gap: 8px;
+            border-top: 1px solid #222426;
+            background: #131314;
+            flex-shrink: 0;
+        }
+        .prompt-box {
+            width: 100%;
+            max-width: 820px;
+            background: #1e1f20;
+            border: 1px solid #3c4043;
+            border-radius: 26px;
+            padding: 8px 14px;
+            display: flex;
+            align-items: center;
+            gap: 8px;
+        }
+        .prompt-box input {
+            flex: 1;
+            min-width: 0;
+            background: transparent;
+            border: none;
+            color: #f0f4f9;
+            font-size: 15px;
+            outline: none;
+        }
+        .tool-row {
+            width: 100%;
+            max-width: 820px;
+            display: grid;
+            grid-template-columns: repeat(4, minmax(0, 1fr));
+            gap: 6px;
+        }
+        .tool-row button {
+            background: #1e1f20;
+            color: #e3e3e3;
+            border: 1px solid #2d2f31;
+            border-radius: 14px;
+            padding: 8px 6px;
+            font-size: 12px;
+            font-weight: 600;
+            cursor: pointer;
+        }
+        .tool-row button:hover { background: #282a2c; }
+        #mic-btn.listening { background: #7f1d1d; border-color: #ef4444; color: #fecaca; }
+        .right-drawer {
+            width: 340px;
+            background: #1e1f20;
+            border-left: 1px solid #2d2f31;
+            padding: 14px;
+            display: flex;
+            flex-direction: column;
+            gap: 10px;
+            overflow-y: auto;
+            flex-shrink: 0;
+            min-height: 0;
+        }
+        .drawer-card {
+            background: #131314;
+            border: 1px solid #2d2f31;
+            border-radius: 14px;
+            padding: 10px;
+            display: flex;
+            flex-direction: column;
+            gap: 8px;
+        }
+        .card-title {
+            font-size: 12px;
+            font-weight: 700;
+            color: #a8c7fa;
+            letter-spacing: 0.4px;
+        }
+        .osint-row { display: flex; gap: 6px; }
+        .osint-row input {
+            flex: 1;
+            min-width: 0;
+            background: #1e1f20;
+            border: 1px solid #3c4043;
+            border-radius: 10px;
+            color: #e3e3e3;
+            padding: 6px 8px;
+            font-size: 12px;
+        }
+        .media-preview {
+            min-height: 165px;
+            background: #0b0c0d;
+            border: 1px dashed #3c4043;
+            border-radius: 12px;
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            justify-content: center;
+            text-align: center;
+            color: #9aa0a6;
+            font-size: 12px;
+            padding: 6px;
+            overflow: hidden;
+        }
+        .devices-box {
+            background: #0b0c0d;
+            border: 1px solid #2d2f31;
+            border-radius: 10px;
+            padding: 8px;
+            font-size: 12px;
+            max-height: 105px;
+            overflow-y: auto;
+            color: #c4c7c5;
+        }
+        .device-row { padding: 4px 0; border-bottom: 1px dashed #222426; }
+        .guard-backdrop {
+            position: fixed;
+            inset: 0;
+            background: rgba(0, 0, 0, 0.78);
+            display: none;
+            align-items: center;
+            justify-content: center;
+            padding: 14px;
+            z-index: 999;
+        }
+        .guard-backdrop.open { display: flex; }
+        .guard-modal {
+            width: 100%;
+            max-width: 440px;
+            background: #1e1f20;
+            border: 1px solid #3c4043;
+            border-radius: 20px;
+            padding: 16px;
+            display: flex;
+            flex-direction: column;
+            gap: 10px;
+        }
+        .guard-modal video, .guard-modal img {
+            width: 100%;
+            max-height: 190px;
+            object-fit: cover;
+            border-radius: 12px;
+            background: #0b0c0d;
+            border: 1px solid #2d2f31;
+        }
+        .guard-modal input {
+            width: 100%;
+            background: #131314;
+            border: 1px solid #3c4043;
+            border-radius: 10px;
+            color: #f0f4f9;
+            padding: 8px 10px;
+            font-size: 13px;
+        }
+        .guard-actions { display: flex; flex-wrap: wrap; gap: 6px; }
+        body.aero-phone-mode .gemini-shell { flex-direction: column; height: auto; min-height: 100dvh; overflow: visible; }
+        body.aero-phone-mode .left-rail,
+        body.aero-phone-mode .right-drawer { width: 100%; border: none; border-top: 1px solid #2d2f31; flex-shrink: 1; overflow: visible; }
+        body.aero-phone-mode .left-rail { order: 3; max-height: none; }
+        body.aero-phone-mode .center-stage { order: 1; overflow: visible; }
+        body.aero-phone-mode .right-drawer { order: 2; }
+        body.aero-phone-mode #log { max-height: 44vh; min-height: 200px; }
+        body.aero-phone-mode .tool-row { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+        body.aero-phone-mode .tool-row button { min-height: 42px; }
+        @media (max-width: 960px) {
+            .gemini-shell { flex-direction: column; height: auto; min-height: 100vh; overflow: visible; }
+            .left-rail, .right-drawer { width: 100%; border-left: none; border-right: none; border-top: 1px solid #2d2f31; overflow: visible; }
+            .center-stage { overflow: visible; }
+            #log { min-height: 240px; max-height: 55vh; }
+            .tool-row { grid-template-columns: repeat(2, minmax(0, 1fr)); }
         }
     </style>
 </head>
 <body>
-    <div class="app-container">
-        <div class="sidebar">
-            <div class="sidebar-header">
-                <span class="sidebar-title">💬 CHAT HISTORY</span>
-                <button class="new-chat-btn" onclick="newChat()">+ New Chat</button>
-            </div>
-            <div class="history-list" id="history-list">
-                <div class="history-item">
-                    <span class="history-text" onclick="loadHistoryItem('AeRo AI Core Online')">AeRo AI Core Online</span>
-                </div>
-            </div>
-            <button onclick="clearAllHistory()" style="background:#ea0038; margin-top:10px;">CLEAR ALL</button>
-        </div>
-
-        <div class="main-workspace">
-            <div class="header-card">
-                <div class="logo-area">
-                    <div class="logo-img logo-mark" aria-label="AeRo logo">A</div>
-                    <div class="logo-text-group">
-                        <h1>AeRo Ai</h1>
-                        <p>QUANTUM PERSONAL ASSISTANT</p>
+    <div class="gemini-shell">
+        <aside class="left-rail">
+            <div class="rail-top">
+                <div class="brand-pill">
+                    <div class="brand-mark">A</div>
+                    <div>
+                        <div class="brand-title">AeRo Ai</div>
+                        <div class="brand-sub" id="mode-subtitle">GEMINI WORKSPACE</div>
                     </div>
                 </div>
-                <div class="telemetry-bar">
-                    <div class="tele-badge" id="date-box">-- --- ----</div>
-                    <div class="tele-badge" id="time-box">--:--:--</div>
-                    <div class="tele-badge">28°C (Rangpur)</div>
-                </div>
+                <span class="pill" id="mode-badge">MODE: AUTO</span>
             </div>
 
-            <div class="workspace">
-                <div class="chat-card">
-                    <div id="log">
-                        <div class="log-msg ai-msg">Welcome back, Omar sir. Ask AeRo Terminal, Study PDF & 3D Village GPS Online.</div>
-                    </div>
+            <button type="button" class="new-chat-pill" onclick="startNewChatSession()">+ New chat</button>
 
-                    <div class="aero-search-container">
-                        <input type="file" id="mediaFileInput" accept="image/*,video/*" style="display:none;" onchange="uploadMediaFile(this)">
-                        <button type="button" class="upload-btn" onclick="document.getElementById('mediaFileInput').click()">📎 PIC / VIDEO</button>
-                        <input type="text" id="cmd" class="aero-search-input" placeholder="Ask AeRo: Study PDF, prompt, or message..." autocomplete="off">
-                    </div>
+            <div class="section-label">CHAT SESSIONS</div>
+            <div class="history-list" id="history-list"></div>
+            <button type="button" class="btn-danger" onclick="clearAllSessions()">Clear history</button>
 
-                    <div class="btn-grid">
-                        <button type="button" onclick="sendCommand()">EXECUTE</button>
-                        <button type="button" id="mic-btn" onclick="toggleVoice()">🎙️ SPEAK</button>
-                        <button type="button" onclick="fetchTrafficCam()">📷 LIVE TRAFFIC</button>
-                        <button type="button" onclick="generateImage()">🖼️ GEN PIC</button>
-                        <button type="button" onclick="generateVideo()">🎬 GEN VIDEO</button>
-                        <button type="button" onclick="enableOptInGPS()">📍 ALLOW GPS</button>
-                    </div>
-                </div>
-
-                <div class="control-panel">
-                    <div class="panel-title">TELECOM OSINT & 3D VILLAGE GPS</div>
-                    <div class="osint-input-group">
-                        <input type="text" id="targetInput" class="osint-input" placeholder="017xxxxxxxx">
-                        <button type="button" onclick="runOSINTScan()" style="padding: 6px 10px; font-size:11px;">CHECK SIM</button>
-                    </div>
-
-                    <div class="media-preview" id="media-output">[Click ALLOW GPS or 3D LIVE GPS MAP to load Satellite View]</div>
-
-                    <div class="panel-title" style="font-size:12px;">OPT-IN CONNECTED DEVICES</div>
-                    <div class="devices-box" id="device-list">Waiting for user GPS permission...</div>
-
-                    <button type="button" onclick="fetchLocation()">📍 3D LIVE GPS & VILLAGE MAP</button>
-                    <button type="button" onclick="clearLogs()" style="background:#ea0038;">RESET TERMINAL</button>
-                </div>
+            <div class="section-label">DIRECT PHONE SMS</div>
+            <div class="sms-box">
+                <input type="text" id="smsPhoneInput" placeholder="Phone number (e.g. 017xxxxxxxx)">
+                <textarea id="smsMessageInput" placeholder="Write SMS text to send..."></textarea>
+                <button type="button" class="btn-accent" onclick="sendDirectSMS()">Send SMS</button>
+                <div id="smsStatusText" style="font-size:11px; color:#9aa0a6;">Gateway: SMS_API_URL / SMS_API_KEY</div>
             </div>
+        </aside>
+
+        <main class="center-stage">
+            <header class="top-bar">
+                <div class="status-pills">
+                    <span class="pill" id="date-box">-- --- ----</span>
+                    <span class="pill" id="time-box">--:--:--</span>
+                    <span class="pill">28°C (Rangpur)</span>
+                </div>
+            </header>
+
+            <section class="chat-stream-wrap">
+                <div id="log"></div>
+            </section>
+
+            <footer class="composer-wrap">
+                <form class="prompt-box" id="chat-form" onsubmit="event.preventDefault(); sendCommand();">
+                    <input type="file" id="mediaFileInput" accept="image/*,video/*" style="display:none;" onchange="uploadMediaFile(this)">
+                    <button type="button" class="btn-ghost" onclick="document.getElementById('mediaFileInput').click()">📎 Media</button>
+                    <input type="text" id="cmd" placeholder="Ask AeRo anything, request Study PDF, or command laptop..." autocomplete="off">
+                    <button type="submit" id="send-btn" class="btn-accent">Send</button>
+                </form>
+
+                <div class="tool-row">
+                    <button type="button" id="mic-btn" onclick="toggleVoice()">🎙️ Speak</button>
+                    <button type="button" onclick="fetchTrafficCam()">📷 Live Traffic</button>
+                    <button type="button" onclick="enableOptInGPS()">📍 Allow GPS</button>
+                    <button type="button" onclick="openLaptopGuard()">🛡️ Laptop OTP</button>
+                </div>
+            </footer>
+        </main>
+
+        <aside class="right-drawer">
+            <div class="drawer-card">
+                <div class="card-title">TELECOM OSINT, MEDIA CHECK & 3D GPS</div>
+                <div class="osint-row">
+                    <input type="text" id="targetInput" placeholder="017xxxxxxxx or @handle">
+                    <button type="button" class="btn-accent" onclick="runOSINTScan()">Check SIM</button>
+                </div>
+                <div class="media-preview" id="media-output">[Upload Media or click Allow GPS / 3D Village Map]</div>
+                <button type="button" class="btn-ghost" id="socialCheckBtn" onclick="checkUploadedMediaSocial()" style="display:none;">🔍 Check Social Presence</button>
+                <button type="button" class="btn-ghost" onclick="fetchLocation()">📍 3D Live GPS & Village Map</button>
+            </div>
+
+            <div class="drawer-card">
+                <div class="card-title">OPT-IN CONNECTED DEVICES</div>
+                <div class="devices-box" id="device-list">Waiting for user GPS permission...</div>
+                <button type="button" class="btn-danger" onclick="clearCurrentSessionMessages()">Reset Current Chat</button>
+            </div>
+        </aside>
+    </div>
+
+    <div class="guard-backdrop" id="laptopGuardModal">
+        <div class="guard-modal">
+            <div class="card-title">LAPTOP CONTROL SECURITY: FRONT CAM + VOICE + OTP</div>
+            <div style="font-size:12px; color:#c4c7c5;">1) Front camera check -> 2) Voice passphrase -> 3) OTP verification</div>
+
+            <video id="guardVideo" autoplay playsinline muted></video>
+            <img id="guardSnapshot" alt="Front camera check" style="display:none;">
+
+            <div class="guard-actions">
+                <button type="button" class="btn-ghost" onclick="startFrontCam()">📸 Open Front Cam</button>
+                <button type="button" class="btn-ghost" onclick="captureFrontCam()">✅ Capture Face</button>
+                <button type="button" class="btn-ghost" onclick="verifyVoicePassphrase()">🗣️ Check Voice</button>
+            </div>
+
+            <input type="text" id="guardVoiceInput" placeholder="Voice passphrase (default: aero unlock)">
+
+            <div class="guard-actions">
+                <button type="button" class="btn-accent" onclick="requestLaptopOTP()">🔑 Send OTP</button>
+            </div>
+
+            <input type="text" id="guardOtpInput" maxlength="6" placeholder="Enter 6-digit OTP">
+
+            <div class="guard-actions">
+                <button type="button" class="btn-accent" onclick="submitLaptopOTP()">🔓 Unlock Laptop</button>
+                <button type="button" class="btn-danger" onclick="closeLaptopGuard()">Close</button>
+            </div>
+            <div id="guardStatusText" style="font-size:12px; color:#a8c7fa;">Status: Locked</div>
         </div>
     </div>
 
     <script>
         function escapeHtml(value) {
             return String(value ?? "").replace(/[&<>"']/g, ch => ({
-                "&": "&amp;", "<": "&lt;", ">": "&gt;", "\"": "&quot;", "'": "&#39;"
+                "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"
             }[ch]));
+        }
+
+        const isPhoneClient = /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent) || window.innerWidth <= 768;
+        if (isPhoneClient) {
+            document.body.classList.add("aero-phone-mode");
+            document.getElementById("mode-badge").innerText = "MODE: PHONE";
+            document.getElementById("mode-subtitle").innerText = "PHONE GEMINI EDITION";
+        } else {
+            document.getElementById("mode-badge").innerText = "MODE: DESKTOP";
+            document.getElementById("mode-subtitle").innerText = "PC & CLOUD WORKSPACE";
         }
 
         let currentDeviceId = localStorage.getItem("aero_device_id");
         if (!currentDeviceId) {
-            currentDeviceId = "Device-" + Math.random().toString(36).substring(2, 8).toUpperCase();
+            currentDeviceId = (isPhoneClient ? "Phone-" : "PC-") + Math.random().toString(36).substring(2, 8).toUpperCase();
             localStorage.setItem("aero_device_id", currentDeviceId);
         }
 
@@ -861,8 +1465,364 @@ HTML_INTERFACE = """<!DOCTYPE html>
             document.getElementById("date-box").innerText = now.toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' }).toUpperCase();
             document.getElementById("time-box").innerText = now.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false });
         }
-        setInterval(updateDateTime, 1000);
+        setInterval(updateDateTime, isPhoneClient ? 5000 : 1000);
         updateDateTime();
+
+        const SESSIONS_STORAGE_KEY = "aero_gemini_sessions_v1";
+        let chatSessions = [];
+        let activeSessionId = "";
+        let lastUploadedMediaFile = "";
+        let isSendingCommand = false;
+
+        function createDefaultSession(title = "AeRo Chat Thread") {
+            return {
+                id: "sess_" + Date.now() + "_" + Math.random().toString(36).substring(2, 6),
+                title: title,
+                updatedAt: Date.now(),
+                messages: [
+                    {
+                        role: "ai",
+                        text: "Welcome back, Omar sir. Gemini-style single-thread AeRo workspace is online until you click '+ New chat'."
+                    }
+                ]
+            };
+        }
+
+        function persistSessions() {
+            try {
+                localStorage.setItem(SESSIONS_STORAGE_KEY, JSON.stringify({
+                    activeSessionId: activeSessionId,
+                    sessions: chatSessions
+                }));
+            } catch (_) {}
+        }
+
+        function loadSessions() {
+            try {
+                const raw = localStorage.getItem(SESSIONS_STORAGE_KEY);
+                if (raw) {
+                    const parsed = JSON.parse(raw);
+                    if (Array.isArray(parsed.sessions) && parsed.sessions.length > 0) {
+                        chatSessions = parsed.sessions;
+                        activeSessionId = parsed.activeSessionId || chatSessions[0].id;
+                        if (!chatSessions.some(s => s.id === activeSessionId)) {
+                            activeSessionId = chatSessions[0].id;
+                        }
+                        return;
+                    }
+                }
+            } catch (_) {}
+            const initial = createDefaultSession("AeRo Chat Thread");
+            chatSessions = [initial];
+            activeSessionId = initial.id;
+            persistSessions();
+        }
+
+        function getActiveSession() {
+            let sess = chatSessions.find(s => s.id === activeSessionId);
+            if (!sess) {
+                sess = chatSessions[0] || createDefaultSession("AeRo Chat Thread");
+                if (!chatSessions.length) chatSessions.push(sess);
+                activeSessionId = sess.id;
+            }
+            return sess;
+        }
+
+        function appendMessageToThread(role, text, color = "") {
+            const sess = getActiveSession();
+            sess.messages.push({ role: role, text: String(text ?? ""), color: color });
+            sess.updatedAt = Date.now();
+            if (role === "user" && (sess.title === "AeRo Chat Thread" || sess.title === "New Chat Thread")) {
+                sess.title = String(text).trim().slice(0, 34) || "AeRo Chat Thread";
+            }
+            persistSessions();
+            renderActiveThread();
+            renderSessionsList();
+        }
+
+        function renderActiveThread() {
+            const sess = getActiveSession();
+            const log = document.getElementById("log");
+            log.innerHTML = sess.messages.map(m => {
+                const cls = m.role === "user" ? "log-msg user-msg" : "log-msg ai-msg";
+                const styleAttr = m.color ? ` style="color:${escapeHtml(m.color)};"` : "";
+                return `<div class="${cls}"${styleAttr}>${escapeHtml(m.text)}</div>`;
+            }).join("");
+            log.scrollTop = log.scrollHeight;
+        }
+
+        function renderSessionsList() {
+            const listEl = document.getElementById("history-list");
+            if (!chatSessions.length) {
+                listEl.innerHTML = `<div style="font-size:12px; color:#9aa0a6; padding:6px;">No saved chats</div>`;
+                return;
+            }
+            listEl.innerHTML = chatSessions.map(s => {
+                const activeCls = s.id === activeSessionId ? "history-item active-session" : "history-item";
+                const countLabel = ` (${s.messages.length})`;
+                return `
+                    <div class="${activeCls}">
+                        <span class="history-text" onclick="switchChatSession('${escapeHtml(s.id)}')">${escapeHtml(s.title)}${countLabel}</span>
+                        <button type="button" class="delete-btn" onclick="deleteChatSession(event, '${escapeHtml(s.id)}')">🗑️</button>
+                    </div>
+                `;
+            }).join("");
+        }
+
+        function switchChatSession(sessionId) {
+            if (!chatSessions.some(s => s.id === sessionId)) return;
+            activeSessionId = sessionId;
+            persistSessions();
+            renderActiveThread();
+            renderSessionsList();
+        }
+
+        function deleteChatSession(event, sessionId) {
+            event.stopPropagation();
+            chatSessions = chatSessions.filter(s => s.id !== sessionId);
+            if (!chatSessions.length) {
+                const fresh = createDefaultSession("AeRo Chat Thread");
+                chatSessions = [fresh];
+                activeSessionId = fresh.id;
+            } else if (activeSessionId === sessionId) {
+                activeSessionId = chatSessions[0].id;
+            }
+            persistSessions();
+            renderActiveThread();
+            renderSessionsList();
+        }
+
+        function startNewChatSession() {
+            const fresh = createDefaultSession("New Chat Thread");
+            chatSessions.unshift(fresh);
+            activeSessionId = fresh.id;
+            persistSessions();
+            renderActiveThread();
+            renderSessionsList();
+        }
+
+        function clearCurrentSessionMessages() {
+            const sess = getActiveSession();
+            sess.messages = [{ role: "ai", text: "Current chat thread reset. Continuing in the same session." }];
+            persistSessions();
+            renderActiveThread();
+            renderSessionsList();
+        }
+
+        function clearAllSessions() {
+            const fresh = createDefaultSession("AeRo Chat Thread");
+            chatSessions = [fresh];
+            activeSessionId = fresh.id;
+            persistSessions();
+            renderActiveThread();
+            renderSessionsList();
+        }
+
+        loadSessions();
+        renderActiveThread();
+        renderSessionsList();
+
+        let guardState = {
+            faceCaptured: false,
+            voiceVerified: false,
+            faceSnapshotDataUrl: "",
+            pendingCommand: "",
+        };
+        let guardStream = null;
+
+        function openLaptopGuard(pendingCmd = "") {
+            if (pendingCmd) {
+                guardState.pendingCommand = pendingCmd;
+            }
+            document.getElementById("laptopGuardModal").classList.add("open");
+            document.getElementById("guardStatusText").innerText = "Status: Complete Front Cam + Voice + OTP";
+        }
+
+        function stopFrontCam() {
+            if (guardStream) {
+                guardStream.getTracks().forEach(t => t.stop());
+                guardStream = null;
+            }
+        }
+
+        function closeLaptopGuard() {
+            stopFrontCam();
+            document.getElementById("laptopGuardModal").classList.remove("open");
+        }
+
+        async function startFrontCam() {
+            const video = document.getElementById("guardVideo");
+            const img = document.getElementById("guardSnapshot");
+            img.style.display = "none";
+            video.style.display = "block";
+            if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+                document.getElementById("guardStatusText").innerText = "Front camera API unavailable in this browser.";
+                return;
+            }
+            try {
+                stopFrontCam();
+                guardStream = await navigator.mediaDevices.getUserMedia({
+                    video: { facingMode: "user" },
+                    audio: false
+                });
+                video.srcObject = guardStream;
+                document.getElementById("guardStatusText").innerText = "Front camera active. Click Capture Face.";
+            } catch (err) {
+                document.getElementById("guardStatusText").innerText = "Camera permission denied/error: " + err;
+            }
+        }
+
+        function captureFrontCam() {
+            const video = document.getElementById("guardVideo");
+            const img = document.getElementById("guardSnapshot");
+            if (!video.videoWidth || !video.videoHeight) {
+                document.getElementById("guardStatusText").innerText = "Open Front Cam first before capturing.";
+                return;
+            }
+            const canvas = document.createElement("canvas");
+            canvas.width = Math.min(video.videoWidth, 480);
+            canvas.height = Math.round((canvas.width / video.videoWidth) * video.videoHeight);
+            const ctx = canvas.getContext("2d");
+            ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
+            guardState.faceSnapshotDataUrl = canvas.toDataURL("image/jpeg", 0.7);
+            guardState.faceCaptured = true;
+            img.src = guardState.faceSnapshotDataUrl;
+            img.style.display = "block";
+            video.style.display = "none";
+            stopFrontCam();
+            document.getElementById("guardStatusText").innerText = "Face captured & camera turned off. Now verify voice & request OTP.";
+        }
+
+        function verifyVoicePassphrase() {
+            const typedPhrase = document.getElementById("guardVoiceInput").value.trim();
+            const SpeechRec = window.SpeechRecognition || window.webkitSpeechRecognition;
+
+            if (typedPhrase) {
+                fetch("/auth/verify_voice", {
+                    method: "POST",
+                    headers: { "Content-Type": "application/json" },
+                    body: JSON.stringify({ phrase: typedPhrase })
+                })
+                .then(r => r.json())
+                .then(d => {
+                    guardState.voiceVerified = Boolean(d.verified);
+                    document.getElementById("guardStatusText").innerText = d.message || (d.verified ? "Voice verified." : "Voice check failed.");
+                });
+                return;
+            }
+
+            if (!SpeechRec) {
+                document.getElementById("guardStatusText").innerText = "Type passphrase or use Chrome for speech check.";
+                return;
+            }
+            const rec = new SpeechRec();
+            rec.lang = "en-US";
+            rec.onresult = function(ev) {
+                const heard = (ev.results[0] && ev.results[0][0] && ev.results[0][0].transcript) || "";
+                document.getElementById("guardVoiceInput").value = heard;
+                fetch("/auth/verify_voice", {
+                    method: "POST",
+                    headers: { "Content-Type": "application/json" },
+                    body: JSON.stringify({ phrase: heard })
+                })
+                .then(r => r.json())
+                .then(d => {
+                    guardState.voiceVerified = Boolean(d.verified);
+                    document.getElementById("guardStatusText").innerText = d.message || "Voice checked.";
+                });
+            };
+            rec.onerror = function(ev) {
+                document.getElementById("guardStatusText").innerText = "Mic error: " + ev.error;
+            };
+            rec.start();
+        }
+
+        async function requestLaptopOTP() {
+            if (!guardState.faceCaptured) {
+                document.getElementById("guardStatusText").innerText = "Capture front camera face first.";
+                return;
+            }
+            if (!guardState.voiceVerified) {
+                document.getElementById("guardStatusText").innerText = "Verify voice passphrase first.";
+                return;
+            }
+            try {
+                const res = await fetch("/auth/request_otp", {
+                    method: "POST",
+                    headers: { "Content-Type": "application/json" },
+                    body: JSON.stringify({
+                        face_captured: guardState.faceCaptured,
+                        voice_verified: guardState.voiceVerified,
+                        snapshot_present: Boolean(guardState.faceSnapshotDataUrl)
+                    })
+                });
+                const data = await res.json();
+                if (data.status === "success") {
+                    const deliveryNote = data.demo_otp ? ` OTP: ${data.demo_otp}` : " Check your email/SMS for OTP.";
+                    document.getElementById("guardStatusText").innerText = "OTP sent (" + data.expires_in + "s)." + deliveryNote;
+                } else {
+                    document.getElementById("guardStatusText").innerText = data.message || "Could not issue OTP.";
+                }
+            } catch (err) {
+                document.getElementById("guardStatusText").innerText = "OTP request error: " + err;
+            }
+        }
+
+        async function submitLaptopOTP() {
+            const otpVal = document.getElementById("guardOtpInput").value.trim();
+            try {
+                const res = await fetch("/auth/verify_otp", {
+                    method: "POST",
+                    headers: { "Content-Type": "application/json" },
+                    body: JSON.stringify({ otp: otpVal })
+                });
+                const data = await res.json();
+                if (data.status === "success") {
+                    document.getElementById("guardStatusText").innerText = data.message;
+                    const queuedCmd = guardState.pendingCommand;
+                    guardState.pendingCommand = "";
+                    guardState.faceSnapshotDataUrl = "";
+                    document.getElementById("guardOtpInput").value = "";
+                    setTimeout(() => {
+                        closeLaptopGuard();
+                        if (queuedCmd) {
+                            document.getElementById("cmd").value = queuedCmd;
+                            sendCommand();
+                        }
+                    }, 500);
+                } else {
+                    document.getElementById("guardStatusText").innerText = data.message || "OTP verification failed.";
+                }
+            } catch (err) {
+                document.getElementById("guardStatusText").innerText = "OTP verify error: " + err;
+            }
+        }
+
+        async function sendDirectSMS() {
+            const phone = document.getElementById("smsPhoneInput").value.trim();
+            const message = document.getElementById("smsMessageInput").value.trim();
+            const statusEl = document.getElementById("smsStatusText");
+            if (!phone || !message) {
+                statusEl.innerText = "Enter phone number and SMS text.";
+                return;
+            }
+            statusEl.innerText = "Sending SMS...";
+            try {
+                const res = await fetch("/send_sms", {
+                    method: "POST",
+                    headers: { "Content-Type": "application/json" },
+                    body: JSON.stringify({ phone: phone, message: message })
+                });
+                const data = await res.json();
+                statusEl.innerText = data.message || (data.status === "success" ? "SMS sent!" : "SMS failed.");
+                if (data.status === "success") {
+                    appendMessageToThread("ai", "SMS sent to " + phone);
+                    document.getElementById("smsMessageInput").value = "";
+                }
+            } catch (err) {
+                statusEl.innerText = "SMS error: " + err;
+            }
+        }
 
         async function sendOptInLocation(pos) {
             let batteryLevel = "N/A";
@@ -886,6 +1846,7 @@ HTML_INTERFACE = """<!DOCTYPE html>
                     battery: batteryLevel
                 })
             });
+            refreshDevices();
         }
 
         function enableOptInGPS() {
@@ -893,12 +1854,17 @@ HTML_INTERFACE = """<!DOCTYPE html>
                 alert("Geolocation not supported.");
                 return;
             }
+            if (isPhoneClient) {
+                navigator.geolocation.getCurrentPosition(
+                    sendOptInLocation,
+                    () => appendMessageToThread("ai", "> [GPS]: Location permission required or denied by user.", "#f28b82"),
+                    { enableHighAccuracy: false, maximumAge: 15000, timeout: 10000 }
+                );
+                return;
+            }
             navigator.geolocation.watchPosition(
                 sendOptInLocation,
-                (err) => {
-                    const log = document.getElementById("log");
-                    log.innerHTML += `<div class="log-msg ai-msg" style="color:#ff4d4d;">> [GPS]: Location permission required or denied by user.</div>`;
-                },
+                () => appendMessageToThread("ai", "> [GPS]: Location permission required or denied by user.", "#f28b82"),
                 { enableHighAccuracy: true, maximumAge: 5000, timeout: 10000 }
             );
         }
@@ -914,136 +1880,155 @@ HTML_INTERFACE = """<!DOCTYPE html>
                     }
                     box.innerHTML = list.map(d => `
                         <div class="device-row">
-                            <strong style="color:#00a884;">${escapeHtml(d.device_id)}</strong> [${escapeHtml(d.battery)}]<br>
+                            <strong style="color:#a8c7fa;">${escapeHtml(d.device_id)}</strong> [${escapeHtml(d.battery)}]<br>
                             Lat: ${escapeHtml(d.lat)}, Lon: ${escapeHtml(d.lon)} (${escapeHtml(d.last_seen)})
                         </div>
                     `).join("");
                 })
                 .catch(() => {});
         }
-        setInterval(refreshDevices, 4000);
+        if (!isPhoneClient) {
+            setInterval(refreshDevices, 5000);
+        }
         refreshDevices();
-
-        document.getElementById("cmd").addEventListener("keydown", function(e) {
-            if (e.key === "Enter") { e.preventDefault(); sendCommand(); }
-        });
 
         async function uploadMediaFile(input) {
             const file = input.files && input.files[0];
             if (!file) return;
-            const log = document.getElementById("log");
             const preview = document.getElementById("media-output");
 
             const formData = new FormData();
             formData.append("file", file);
 
-            log.innerHTML += `<div class="log-msg user-msg">>> Uploading media: ${escapeHtml(file.name)}</div>`;
+            appendMessageToThread("user", ">> Uploading media: " + file.name);
             try {
                 const res = await fetch("/upload_media", { method: "POST", body: formData });
                 const data = await res.json();
                 if (data.status === "success") {
+                    lastUploadedMediaFile = data.filename || file.name;
+                    document.getElementById("socialCheckBtn").style.display = "block";
                     if (data.type === "video") {
                         preview.innerHTML = `<video src="${data.url}" controls autoplay loop style="width:100%; height:100%; object-fit:cover; border-radius:8px;"></video>`;
-                        log.innerHTML += `<div class="log-msg ai-msg">> Video uploaded: ${escapeHtml(file.name)}</div>`;
+                        appendMessageToThread("ai", "> Video uploaded: " + file.name);
                     } else {
                         preview.innerHTML = `<img src="${data.url}" style="width:100%; height:100%; object-fit:cover; border-radius:8px;">`;
-                        log.innerHTML += `<div class="log-msg ai-msg">> Image uploaded: ${escapeHtml(file.name)}</div>`;
+                        appendMessageToThread("ai", "> Image uploaded: " + file.name + "\nClick 'Check Social Presence' or ask to check social accounts.");
                     }
-                    saveToHistory("Media: " + file.name);
                 } else {
-                    log.innerHTML += `<div class="log-msg ai-msg" style="color:#ff4d4d;">> Upload failed: ${data.message}</div>`;
+                    appendMessageToThread("ai", "> Upload failed: " + data.message, "#f28b82");
                 }
             } catch (err) {
-                log.innerHTML += `<div class="log-msg ai-msg" style="color:#ff4d4d;">> Media upload error!</div>`;
+                appendMessageToThread("ai", "> Media upload error!", "#f28b82");
             }
-            log.scrollTop = log.scrollHeight;
             input.value = "";
         }
 
-        function saveToHistory(text) {
-            const historyList = document.getElementById("history-list");
-            const item = document.createElement("div");
-            item.className = "history-item";
-            const textSpan = document.createElement("span");
-            textSpan.className = "history-text";
-            textSpan.textContent = text;
-            textSpan.onclick = function() { loadHistoryItem(text); };
-            const deleteBtn = document.createElement("button");
-            deleteBtn.className = "delete-btn";
-            deleteBtn.innerHTML = "🗑️";
-            deleteBtn.onclick = function(e) { e.stopPropagation(); item.remove(); };
-            item.appendChild(textSpan);
-            item.appendChild(deleteBtn);
-            historyList.prepend(item);
-        }
-
-        function loadHistoryItem(text) {
-            const log = document.getElementById("log");
-            const restoredMsg = document.createElement("div");
-            restoredMsg.className = "log-msg ai-msg";
-            restoredMsg.textContent = "> [Restored History]: " + text;
-            log.appendChild(restoredMsg);
-            log.scrollTop = log.scrollHeight;
-            document.getElementById("cmd").value = text;
-        }
-
-        function newChat() {
-            document.getElementById("log").innerHTML = `<div class="log-msg ai-msg">New Chat Initialized. How can I assist you, Omar sir?</div>`;
+        async function checkUploadedMediaSocial() {
+            if (!lastUploadedMediaFile) {
+                appendMessageToThread("ai", "> আগে Media বক্স থেকে একটি ছবি আপলোড করো।");
+                return;
+            }
+            const extraHint = document.getElementById("targetInput").value.trim() || document.getElementById("cmd").value.trim();
+            appendMessageToThread("user", ">> Check social media presence for uploaded photo: " + lastUploadedMediaFile);
+            try {
+                const res = await fetch("/check_media_social", {
+                    method: "POST",
+                    headers: { "Content-Type": "application/json" },
+                    body: JSON.stringify({ filename: lastUploadedMediaFile, hint: extraHint })
+                });
+                const data = await res.json();
+                appendMessageToThread("ai", "> " + (data.report || data.message || "No report."), data.status === "success" ? "" : "#f28b82");
+            } catch (err) {
+                appendMessageToThread("ai", "> Social presence check error: " + err, "#f28b82");
+            }
         }
 
         async function sendCommand() {
+            if (isSendingCommand) return;
             const cmdInput = document.getElementById("cmd");
-            const log = document.getElementById("log");
+            const sendBtn = document.getElementById("send-btn");
             const text = cmdInput.value.trim();
             if (!text) return;
 
+            isSendingCommand = true;
+            if (sendBtn) sendBtn.disabled = true;
             cmdInput.value = "";
-            saveToHistory(text);
+            appendMessageToThread("user", ">> " + text);
 
-            const userMsg = document.createElement("div");
-            userMsg.className = "log-msg user-msg";
-            userMsg.textContent = ">> " + text;
-            log.appendChild(userMsg);
+            const safetyUnlock = setTimeout(() => {
+                isSendingCommand = false;
+                if (sendBtn) sendBtn.disabled = false;
+            }, 15000);
 
-            const loadingMsg = document.createElement("div");
-            loadingMsg.className = "log-msg ai-msg";
-            loadingMsg.textContent = "AeRo AI processing...";
-            log.appendChild(loadingMsg);
-            log.scrollTop = log.scrollHeight;
+            const wantsSocialFromPic = lastUploadedMediaFile && /(social|facebook|insta|instagram|tiktok|linkedin|account|profile|pic|photo|ছবি|অ্যাকাউন্ট)/i.test(text);
+            if (wantsSocialFromPic) {
+                try {
+                    const res = await fetch("/check_media_social", {
+                        method: "POST",
+                        headers: { "Content-Type": "application/json" },
+                        body: JSON.stringify({ filename: lastUploadedMediaFile, hint: text })
+                    });
+                    const data = await res.json();
+                    appendMessageToThread("ai", "> " + (data.report || data.message || "Checked."));
+                } catch (err) {
+                    appendMessageToThread("ai", "> Social check error: " + err, "#f28b82");
+                } finally {
+                    clearTimeout(safetyUnlock);
+                    isSendingCommand = false;
+                    if (sendBtn) sendBtn.disabled = false;
+                }
+                return;
+            }
+
+            const controller = new AbortController();
+            const timeoutId = setTimeout(() => controller.abort(), 14000);
 
             try {
-                const remoteIntent = /\b(open youtube|open google|open whatsapp|open instagram|open facebook|open spotify|open telegram|open github|open netflix|volume up|volume down|screenshot)\b|khulo|kholo|barhao|komao|screenshot nao/i.test(text);
+                const remoteIntent = /\b(open youtube|open google|open whatsapp|open instagram|open facebook|open spotify|open telegram|open github|open netflix|open linkedin|volume up|volume down|screenshot)\b|khulo|kholo|barhao|komao|screenshot nao/i.test(text);
                 let remoteToken = localStorage.getItem("aero_remote_token") || "";
                 if (remoteIntent && !remoteToken) {
-                    remoteToken = prompt("Enter your paired Aero remote-control token (configured as AERO_REMOTE_TOKEN on Render and your PC):") || "";
+                    remoteToken = prompt("Enter your paired Aero remote-control token (configured as AERO_REMOTE_TOKEN on Cloud and your PC):") || "";
                     if (remoteToken) localStorage.setItem("aero_remote_token", remoteToken);
                 }
                 const res = await fetch("/ask", {
                     method: "POST",
                     headers: { "Content-Type": "application/json", ...(remoteToken ? { "X-Aero-Token": remoteToken } : {}) },
-                    body: JSON.stringify({ query: text })
+                    body: JSON.stringify({ query: text, client_mode: isPhoneClient ? "phone" : "desktop" }),
+                    signal: controller.signal
                 });
                 const rawText = await res.text();
                 let data = {};
                 try {
                     data = JSON.parse(rawText);
                 } catch (_) {
-                    loadingMsg.textContent = `Server HTTP ${res.status}: ` + rawText.slice(0, 140);
+                    appendMessageToThread("ai", `Server HTTP ${res.status}: ` + rawText.slice(0, 140), "#f28b82");
                     return;
                 }
-                loadingMsg.textContent = "> AeRo: " + (data.reply || data.message || "No response.");
+                if (res.status === 423 || data.status === "otp_required") {
+                    appendMessageToThread("ai", "> AeRo Security: " + (data.reply || "Complete Front Cam + Voice + OTP to control laptop."), "#f6ad55");
+                    openLaptopGuard(text);
+                    return;
+                }
+                appendMessageToThread("ai", "> AeRo: " + (data.reply || data.message || "No response."));
             } catch (err) {
-                loadingMsg.style.color = "#ff4d4d";
-                loadingMsg.textContent = "Network Error: " + err;
+                if (err && err.name === "AbortError") {
+                    appendMessageToThread("ai", "> AeRo Timeout: সার্ভার রেসপন্স করতে দেরি করছে।", "#f28b82");
+                } else {
+                    appendMessageToThread("ai", "> Server/Network Error: (" + err + ")", "#f28b82");
+                }
+            } finally {
+                clearTimeout(timeoutId);
+                clearTimeout(safetyUnlock);
+                isSendingCommand = false;
+                if (sendBtn) sendBtn.disabled = false;
+                cmdInput.focus();
             }
-            log.scrollTop = log.scrollHeight;
         }
 
         function runOSINTScan() {
             const target = document.getElementById("targetInput").value.trim();
-            const log = document.getElementById("log");
             if (!target) return;
-            saveToHistory("OSINT: " + target);
+            appendMessageToThread("user", ">> OSINT Lookup: " + target);
 
             fetch('/osint', {
                 method: 'POST',
@@ -1052,81 +2037,62 @@ HTML_INTERFACE = """<!DOCTYPE html>
             })
             .then(r => r.json())
             .then(d => {
-                log.innerHTML += `<div class="log-msg ai-msg">> ${escapeHtml(d.result)}</div>`;
-                log.scrollTop = log.scrollHeight;
+                appendMessageToThread("ai", "> " + d.result);
             });
         }
 
         function fetchLocation() {
-            const log = document.getElementById("log");
-            if (navigator.geolocation) {
-                log.innerHTML += `<div class="log-msg ai-msg">> Requesting 3D Satellite GPS lock (User Permission Required)...</div>`;
-                navigator.geolocation.watchPosition(p => {
-                    let lat = p.coords.latitude;
-                    let lon = p.coords.longitude;
-                    sendOptInLocation(p);
-
-                    fetch('/track_live_village', {
-                        method: 'POST',
-                        headers: { 'Content-Type': 'application/json' },
-                        body: JSON.stringify({ lat: lat, lon: lon })
-                    })
-                    .then(r => r.json())
-                    .then(d => {
-                        if (d.status === "success") {
-                            log.innerHTML += `<div class="log-msg ai-msg">> ${d.report}</div>`;
-                            log.scrollTop = log.scrollHeight;
-                        }
-                    });
-                }, err => {
-                    log.innerHTML += `<div class="log-msg ai-msg" style="color:#ff4d4d;">> [GPS ERROR]: Please allow location access in browser!</div>`;
-                    log.scrollTop = log.scrollHeight;
-                }, { enableHighAccuracy: true, maximumAge: 5000 });
-            } else {
+            if (!navigator.geolocation) {
                 alert("Geolocation not supported by this browser.");
+                return;
+            }
+            appendMessageToThread("ai", "> Requesting 3D Satellite GPS lock (User Permission Required)...");
+            const onCoords = p => {
+                let lat = p.coords.latitude;
+                let lon = p.coords.longitude;
+                sendOptInLocation(p);
+
+                fetch('/track_live_village', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ lat: lat, lon: lon })
+                })
+                .then(r => r.json())
+                .then(d => {
+                    if (d.status === "success") {
+                        appendMessageToThread("ai", "> " + d.report);
+                    }
+                });
+            };
+            const onErr = () => {
+                appendMessageToThread("ai", "> [GPS ERROR]: Please allow location access in browser!", "#f28b82");
+            };
+            if (isPhoneClient) {
+                navigator.geolocation.getCurrentPosition(onCoords, onErr, { enableHighAccuracy: false, maximumAge: 15000, timeout: 10000 });
+            } else {
+                navigator.geolocation.watchPosition(onCoords, onErr, { enableHighAccuracy: true, maximumAge: 5000 });
             }
         }
 
         function fetchTrafficCam() {
             document.getElementById("media-output").innerHTML = `<iframe width="100%" height="100%" src="https://www.youtube.com/embed/live_stream?channel=UCupvZG-5ko_eiXAupbDfxWw" frameborder="0" allowfullscreen style="border-radius:8px;"></iframe>`;
+            fetch('/public_cameras')
+                .then(r => r.json())
+                .then(d => {
+                    if (d.directory) appendMessageToThread("ai", "> " + d.directory);
+                })
+                .catch(() => {});
         }
-
-        function generateImage() {
-            const prompt = prompt("Enter image generation prompt or description:", "Cyberpunk City in Bangladesh");
-            if (!prompt) return;
-            document.getElementById("media-output").innerHTML = `
-                <div style="display:flex; flex-direction:column; gap:5px; height:100%; justify-content:center; align-items:center;">
-                    <div style="color:#00a884; font-size:12px;">🖼️ Generating: "${escapeHtml(prompt)}"</div>
-                    <img src="https://picsum.photos/300/150?random=${Math.random()}" style="width:100%; height:130px; object-fit:cover; border-radius:8px;">
-                </div>`;
-            saveToHistory("Gen Pic: " + prompt);
-        }
-
-        function generateVideo() {
-            const prompt = prompt("Enter video generation prompt or concept:", "Satellite orbit over Rangpur");
-            if (!prompt) return;
-            document.getElementById("media-output").innerHTML = `
-                <div style="display:flex; flex-direction:column; gap:5px; height:100%; justify-content:center; align-items:center;">
-                    <div style="color:#00a884; font-size:12px;">🎬 Rendering Video: "${escapeHtml(prompt)}"</div>
-                    <div style="background:#1d2b33; padding:14px; border-radius:8px; color:#39ff14; font-size:12px;">Video Stream Active & Rendered Successfully!</div>
-                </div>`;
-            saveToHistory("Gen Video: " + prompt);
-        }
-
-        function clearLogs() { document.getElementById("log").innerHTML = `<div class="log-msg ai-msg">Terminal cleared.</div>`; }
-        function clearAllHistory() { document.getElementById("history-list").innerHTML = ""; }
 
         let aeroRecognition = null;
         let isListening = false;
 
         function toggleVoice() {
             const SpeechRec = window.SpeechRecognition || window.webkitSpeechRecognition;
-            const log = document.getElementById("log");
             const micBtn = document.getElementById("mic-btn");
 
             if (!SpeechRec) {
-                log.innerHTML += `<div class="log-msg ai-msg" style="color:#ff4d4d;">> [MIC]: এই ব্রাউজারে Web Speech API সাপোর্ট নেই। Chrome ব্যবহার করো।</div>`;
-                log.scrollTop = log.scrollHeight;
+                appendMessageToThread("ai", "> [MIC]: এই ব্রাউজারে Web Speech API সাপোর্ট নেই। Chrome ব্যবহার করো।", "#f28b82");
                 return;
             }
 
@@ -1142,9 +2108,8 @@ HTML_INTERFACE = """<!DOCTYPE html>
 
             aeroRecognition.onstart = function () {
                 isListening = true;
-                micBtn.textContent = "🛑 LISTENING...";
-                log.innerHTML += `<div class="log-msg ai-msg">> [MIC]: শুনছি... কথা বলো।</div>`;
-                log.scrollTop = log.scrollHeight;
+                micBtn.classList.add("listening");
+                micBtn.textContent = "🛑 Listening...";
             };
 
             aeroRecognition.onresult = function (event) {
@@ -1156,22 +2121,22 @@ HTML_INTERFACE = """<!DOCTYPE html>
             };
 
             aeroRecognition.onerror = function (event) {
-                log.innerHTML += `<div class="log-msg ai-msg" style="color:#ff4d4d;">> [MIC ERROR]: ${event.error} (Browser-এ Mic permission Allow করো)</div>`;
-                log.scrollTop = log.scrollHeight;
+                appendMessageToThread("ai", "> [MIC ERROR]: " + event.error + " (Browser-এ Mic permission Allow করো)", "#f28b82");
             };
 
             aeroRecognition.onend = function () {
                 isListening = false;
-                micBtn.textContent = "🎙️ SPEAK";
+                micBtn.classList.remove("listening");
+                micBtn.textContent = "🎙️ Speak";
             };
 
             try {
                 aeroRecognition.start();
             } catch (err) {
                 isListening = false;
-                micBtn.textContent = "🎙️ SPEAK";
-                log.innerHTML += `<div class="log-msg ai-msg" style="color:#ff4d4d;">> [MIC ERROR]: ${err}</div>`;
-                log.scrollTop = log.scrollHeight;
+                micBtn.classList.remove("listening");
+                micBtn.textContent = "🎙️ Speak";
+                appendMessageToThread("ai", "> [MIC ERROR]: " + err, "#f28b82");
             }
         }
     </script>
@@ -1179,7 +2144,6 @@ HTML_INTERFACE = """<!DOCTYPE html>
 </html>
 """
 
-# Secure Render <-> user's PC bridge. The PC polls Render; Render never executes desktop commands itself.
 PC_BRIDGE_QUEUE = []
 PC_BRIDGE_RESULTS = {}
 PC_BRIDGE_LOCK = threading.Lock()
@@ -1188,7 +2152,7 @@ PC_BRIDGE_ACTIONS = {
     "open youtube": "open youtube", "open google": "open google", "open whatsapp": "open whatsapp",
     "open instagram": "open instagram", "open facebook": "open facebook", "open spotify": "open spotify",
     "open telegram": "open telegram", "open github": "open github", "open netflix": "open netflix",
-    "volume up": "volume up", "volume down": "volume down", "screenshot": "screenshot",
+    "open linkedin": "open linkedin", "volume up": "volume up", "volume down": "volume down", "screenshot": "screenshot",
 }
 
 def _bridge_auth_ok():
@@ -1199,7 +2163,6 @@ def _bridge_auth_ok():
 
 def _classify_remote_pc_action(query):
     q = re.sub(r"\s+", " ", (query or "").strip().lower())
-    # Only intentionally narrow, known actions are relayed to the paired PC.
     aliases = {
         "open youtube": ("open youtube", "youtube khulo", "youtube kholo"),
         "open google": ("open google", "google khulo", "google kholo"),
@@ -1210,6 +2173,7 @@ def _classify_remote_pc_action(query):
         "open telegram": ("open telegram", "telegram khulo", "telegram kholo"),
         "open github": ("open github", "github khulo", "github kholo"),
         "open netflix": ("open netflix", "netflix khulo", "netflix kholo"),
+        "open linkedin": ("open linkedin", "open linked", "linkedin khulo", "linkedin kholo"),
         "volume up": ("volume up", "volume barhao", "sound barhao"),
         "volume down": ("volume down", "volume komao", "sound komao"),
         "screenshot": ("take screenshot", "screenshot nao", "screenshot"),
@@ -1224,37 +2188,33 @@ if REMOTE_ACCESS_AVAILABLE:
     app = Flask(__name__)
     app.config["MAX_CONTENT_LENGTH"] = 8 * 1024 * 1024
 
-
     @app.route("/pc/next", methods=["GET"])
     def pc_bridge_next():
         if not _bridge_auth_ok():
-            return jsonify({"status":"unauthorized"}), 401
+            return jsonify({"status": "unauthorized"}), 401
         with PC_BRIDGE_LOCK:
             if PC_BRIDGE_QUEUE:
                 task = PC_BRIDGE_QUEUE.pop(0)
-                return jsonify({"status":"task", "task":task})
-        return jsonify({"status":"idle"})
-
-
+                return jsonify({"status": "task", "task": task})
+        return jsonify({"status": "idle"})
 
     @app.route("/pc/result", methods=["POST"])
     def pc_bridge_result():
         if not _bridge_auth_ok():
-            return jsonify({"status":"unauthorized"}), 401
-        data=request.get_json(silent=True) or {}
-        task_id=str(data.get("task_id", ""))
-        if not task_id or len(task_id)>80:
-            return jsonify({"status":"error"}),400
+            return jsonify({"status": "unauthorized"}), 401
+        data = request.get_json(silent=True) or {}
+        task_id = str(data.get("task_id", ""))
+        if not task_id or len(task_id) > 80:
+            return jsonify({"status": "error"}), 400
         with PC_BRIDGE_LOCK:
-            PC_BRIDGE_RESULTS[task_id]=str(data.get("result", "PC task completed"))[:500]
-        return jsonify({"status":"ok"})
-
+            PC_BRIDGE_RESULTS[task_id] = str(data.get("result", "PC task completed"))[:500]
+        return jsonify({"status": "ok"})
 
     @app.route("/pc/status", methods=["GET"])
     def pc_bridge_status():
         if not _bridge_auth_ok():
-            return jsonify({"status":"unauthorized"}), 401
-        return jsonify({"status":"online"})
+            return jsonify({"status": "unauthorized"}), 401
+        return jsonify({"status": "online"})
 
     @app.after_request
     def add_cors_headers(response):
@@ -1263,6 +2223,14 @@ if REMOTE_ACCESS_AVAILABLE:
     @app.route("/")
     def index():
         return render_template_string(HTML_INTERFACE)
+
+    @app.route("/public_cameras", methods=["GET"])
+    def public_cameras_route():
+        return jsonify({
+            "status": "success",
+            "cameras": PUBLIC_CAMERA_LOCATIONS,
+            "directory": get_public_camera_directory()
+        })
 
     @app.route("/aero_uploads/<path:filename>")
     def serve_uploaded_media(filename):
@@ -1289,8 +2257,19 @@ if REMOTE_ACCESS_AVAILABLE:
         return jsonify({
             "status": "success",
             "type": media_type,
+            "filename": safe_fname,
             "url": f"/aero_uploads/{safe_fname}"
         })
+
+    @app.route("/check_media_social", methods=["POST"])
+    def check_media_social_route():
+        data = request.get_json(silent=True) or {}
+        fname = os.path.basename(str(data.get("filename", "") or "").strip())
+        hint = str(data.get("hint", "") or "").strip()
+        if not fname:
+            return jsonify({"status": "error", "message": "No uploaded media filename specified."}), 400
+        report = inspect_media_social_presence(fname, context_hint=hint)
+        return jsonify({"status": "success", "report": report})
 
     @app.route("/log_visitor_location", methods=['POST'])
     def log_visitor_location():
@@ -1384,6 +2363,70 @@ if REMOTE_ACCESS_AVAILABLE:
         except Exception as e:
             return jsonify({"status": "error", "report": f"GPS Reverse Lookup Error: {str(e)}"})
 
+    @app.route("/send_sms", methods=["POST"])
+    def send_sms_route():
+        data = request.get_json(silent=True) or {}
+        phone = str(data.get("phone", "") or "").strip()
+        msg = str(data.get("message", "") or "").strip()
+        ok, info = send_sms_alert(msg, target_phone=phone)
+        if ok:
+            return jsonify({"status": "success", "message": f"SMS পাঠানো হয়েছে ({info})."})
+        return jsonify({"status": "error", "message": f"SMS পাঠানো যায়নি: {info}"}), 400
+
+
+    @app.route("/auth/status", methods=["GET"])
+    def auth_status_route():
+        with OTP_LOCK:
+            unlocked = time.time() < ACTIVE_OTP_STATE.get("verified_until", 0.0)
+            face_ok = bool(ACTIVE_OTP_STATE.get("face_captured"))
+            voice_ok = bool(ACTIVE_OTP_STATE.get("voice_verified"))
+        return jsonify({"status": "success", "unlocked": unlocked, "face_captured": face_ok, "voice_verified": voice_ok})
+
+
+    @app.route("/auth/verify_voice", methods=["POST"])
+    def auth_verify_voice_route():
+        data = request.get_json(silent=True) or {}
+        phrase = str(data.get("phrase", "") or "").strip()
+        ok = _check_voice_passphrase(phrase)
+        with OTP_LOCK:
+            ACTIVE_OTP_STATE["voice_verified"] = ok
+        if ok:
+            return jsonify({"status": "success", "verified": True, "message": "ভয়েস যাচাই সফল। এখন OTP পাঠাও।"})
+        return jsonify({"status": "error", "verified": False, "message": "ভয়েস ফ্রেজ মেলেনি। আবার চেষ্টা করো।"}), 401
+
+
+    @app.route("/auth/request_otp", methods=["POST"])
+    def auth_request_otp_route():
+        data = request.get_json(silent=True) or {}
+        face_ok = bool(data.get("face_captured"))
+        with OTP_LOCK:
+            voice_ok = bool(ACTIVE_OTP_STATE.get("voice_verified"))
+        if not face_ok:
+            return jsonify({"status": "error", "message": "আগে ফ্রন্ট ক্যামেরায় চেহারা ক্যাপচার করো।"}), 400
+        if not voice_ok:
+            return jsonify({"status": "error", "message": "আগে ভয়েস যাচাই সম্পন্ন করো।"}), 400
+        otp_code, delivery = _issue_laptop_otp(face_captured=face_ok, voice_verified=voice_ok)
+        resp_payload = {
+            "status": "success",
+            "expires_in": delivery["expires_in"],
+            "email_sent": delivery["email_sent"],
+            "sms_sent": delivery["sms_sent"],
+        }
+        if not delivery["email_sent"] and not delivery["sms_sent"]:
+            resp_payload["demo_otp"] = otp_code
+        return jsonify(resp_payload)
+
+
+    @app.route("/auth/verify_otp", methods=["POST"])
+    def auth_verify_otp_route():
+        data = request.get_json(silent=True) or {}
+        otp_val = str(data.get("otp", "") or "").strip()
+        ok, msg = _verify_laptop_otp(otp_val)
+        if ok:
+            return jsonify({"status": "success", "unlocked": True, "message": msg})
+        return jsonify({"status": "error", "unlocked": False, "message": msg}), 401
+
+
     @app.route("/check_circulars", methods=["GET", "POST"])
     def check_circulars_route():
         found = check_force_job_circulars()
@@ -1402,6 +2445,9 @@ if REMOTE_ACCESS_AVAILABLE:
             if not isinstance(data, dict):
                 data = request.form.to_dict() if request.form else {}
             query = str(data.get("query", "") or "").strip()
+            client_mode = str(data.get("client_mode", "auto") or "auto").strip().lower()
+            if client_mode not in {"phone", "desktop", "auto"}:
+                client_mode = "auto"
             if not query:
                 return jsonify({"status": "error", "message": "No query provided"}), 400
 
@@ -1421,27 +2467,30 @@ if REMOTE_ACCESS_AVAILABLE:
             remote_action = _classify_remote_pc_action(cleaned)
             if remote_action:
                 if not _bridge_auth_ok():
-                    return jsonify({"status":"unauthorized", "reply":"Remote PC control is locked. Set and enter your AERO_REMOTE_TOKEN to authorize paired-PC commands."}), 401
+                    return jsonify({"status": "unauthorized", "reply": "Remote PC control is locked. Set and enter your AERO_REMOTE_TOKEN to authorize paired-PC commands."}), 401
+                if not _is_laptop_control_unlocked():
+                    return jsonify({
+                        "status": "otp_required",
+                        "reply": "ল্যাপটপ কন্ট্রোল সুরক্ষিত: আগে ফ্রন্ট ক্যামেরা, ভয়েস এবং OTP যাচাই সম্পন্ন করো।"
+                    }), 423
                 task_id = uuid.uuid4().hex
                 with PC_BRIDGE_LOCK:
-                    PC_BRIDGE_QUEUE.append({"id":task_id, "action":remote_action, "created":time.time()})
-                # Allow a short wait for the paired PC; otherwise report that the command is queued.
-                deadline=time.time()+12
-                result=None
-                while time.time()<deadline:
+                    PC_BRIDGE_QUEUE.append({"id": task_id, "action": remote_action, "created": time.time()})
+                deadline = time.time() + 12
+                result = None
+                while time.time() < deadline:
                     with PC_BRIDGE_LOCK:
-                        result=PC_BRIDGE_RESULTS.pop(task_id, None)
+                        result = PC_BRIDGE_RESULTS.pop(task_id, None)
                     if result is not None:
                         break
                     time.sleep(0.25)
                 reply = result or "Command queued. The paired PC must be online with Aero PC Agent running."
-                handled=True
             else:
-                handled, _ = control_laptop(cleaned)
+                handled, action_reply = control_laptop(cleaned)
                 if handled:
-                    reply = "Command executed successfully, sir."
+                    reply = action_reply or "Command executed successfully, sir."
                 else:
-                    reply = ask_ai_brain(cleaned)
+                    reply = ask_ai_brain(cleaned, client_mode=client_mode)
                 try:
                     speak(reply)
                 except Exception:
@@ -1450,57 +2499,67 @@ if REMOTE_ACCESS_AVAILABLE:
         except Exception as e:
             return jsonify({"status": "error", "message": str(e)}), 500
 
+
 def aero_pc_agent_loop():
-    cloud_url=os.environ.get("AERO_CLOUD_URL", "").strip().rstrip("/")
-    token=os.environ.get("AERO_REMOTE_TOKEN", "").strip()
+    cloud_url = (
+        os.environ.get("AERO_CLOUD_URL", "").strip().rstrip("/")
+        or (os.environ.get("RENDER_EXTERNAL_URL", "").strip().rstrip("/") if os.environ.get("RENDER") else "")
+    )
+    token = os.environ.get("AERO_REMOTE_TOKEN", "").strip()
     if not cloud_url or not token:
         print("Aero PC Agent disabled: set AERO_CLOUD_URL and AERO_REMOTE_TOKEN")
         return
-    safe_actions={
-        "open youtube":"open youtube", "open google":"open google", "open whatsapp":"open whatsapp",
-        "open instagram":"open instagram", "open facebook":"open facebook", "open spotify":"open spotify",
-        "open telegram":"open telegram", "open github":"open github", "open netflix":"open netflix",
-        "volume up":"volume up", "volume down":"volume down", "screenshot":"screenshot",
+    safe_actions = {
+        "open youtube": "open youtube", "open google": "open google", "open whatsapp": "open whatsapp",
+        "open instagram": "open instagram", "open facebook": "open facebook", "open spotify": "open spotify",
+        "open telegram": "open telegram", "open github": "open github", "open netflix": "open netflix",
+        "open linkedin": "open linkedin", "volume up": "volume up", "volume down": "volume down", "screenshot": "screenshot",
     }
-    headers={"X-Aero-Token":token}
-    print("Aero PC Agent polling Render relay (restricted action allowlist)")
+    headers = {"X-Aero-Token": token}
+    print("Aero PC Agent polling Cloud relay (restricted action allowlist)")
     while True:
         try:
-            response=requests.get(cloud_url+"/pc/next", headers=headers, timeout=10)
-            if response.status_code==200:
-                payload=response.json()
-                task=payload.get("task")
+            response = requests.get(cloud_url + "/pc/next", headers=headers, timeout=10)
+            if response.status_code == 200:
+                payload = response.json()
+                task = payload.get("task")
                 if task:
-                    action=task.get("action", "")
-                    result="Rejected: action not permitted"
+                    action = task.get("action", "")
+                    result = "Rejected: action not permitted"
                     if action in safe_actions:
-                        # execute only predefined actions; never run arbitrary shell commands from relay
                         if action.startswith("open "):
-                            site=action.split(" ",1)[1]
-                            url=WEBSITES_MAP.get(site)
+                            site = action.split(" ", 1)[1]
+                            url = WEBSITES_MAP.get(site)
                             if url:
-                                webbrowser.open(url); result=f"Opened {site} on paired PC"
-                        elif action=="volume up":
-                            if DESKTOP_LIBS_AVAILABLE: pyautogui.press("volumeup", presses=3, interval=0.08)
-                            result="Volume increased on paired PC"
-                        elif action=="volume down":
-                            if DESKTOP_LIBS_AVAILABLE: pyautogui.press("volumedown", presses=3, interval=0.08)
-                            result="Volume decreased on paired PC"
-                        elif action=="screenshot":
+                                webbrowser.open(url)
+                                result = f"Opened {site} on paired PC"
+                        elif action == "volume up":
                             if DESKTOP_LIBS_AVAILABLE:
-                                path=os.path.join(os.path.expanduser("~"),"Desktop","Aero_remote_screenshot.png")
-                                pyautogui.screenshot(path); result="Screenshot saved to paired PC desktop"
-                            else: result="Screenshot unavailable: desktop tools not installed"
+                                pyautogui.press("volumeup", presses=3, interval=0.08)
+                            result = "Volume increased on paired PC"
+                        elif action == "volume down":
+                            if DESKTOP_LIBS_AVAILABLE:
+                                pyautogui.press("volumedown", presses=3, interval=0.08)
+                            result = "Volume decreased on paired PC"
+                        elif action == "screenshot":
+                            if DESKTOP_LIBS_AVAILABLE:
+                                path = os.path.join(os.path.expanduser("~"), "Desktop", "Aero_remote_screenshot.png")
+                                pyautogui.screenshot(path)
+                                result = "Screenshot saved to paired PC desktop"
+                            else:
+                                result = "Screenshot unavailable: desktop tools not installed"
                     try:
-                        requests.post(cloud_url+"/pc/result", headers=headers, json={"task_id":task.get("id",""),"result":result}, timeout=10)
-                    except Exception as e: print("PC relay result error:",e)
+                        requests.post(cloud_url + "/pc/result", headers=headers, json={"task_id": task.get("id", ""), "result": result}, timeout=10)
+                    except Exception as e:
+                        print("PC relay result error:", e)
             time.sleep(2.0)
         except Exception as e:
-            print("PC relay poll error:",e)
+            print("PC relay poll error:", e)
             time.sleep(5)
 
+
 if __name__ == "__main__":
-    print("Initializing AeRo Ai Quantum & Telemetry Terminal for Omar...")
+    print("Initializing AeRo Ai Cloud & PC Terminal for Omar...")
 
     threading.Thread(target=circular_monitor_loop, daemon=True).start()
 
@@ -1518,7 +2577,7 @@ if __name__ == "__main__":
         ).start()
         print(f"AeRo Web Server running at http://0.0.0.0:{port}")
 
-    if PYQT_AVAILABLE:
+    if PYQT_AVAILABLE and not os.environ.get("RENDER"):
         qt_app = QApplication(sys.argv)
         hud = HologramHUD()
         hud.show()
