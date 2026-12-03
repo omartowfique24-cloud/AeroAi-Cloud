@@ -492,7 +492,7 @@ def _resolve_ollama_model(host):
 
 def _ask_gemini_fast(prompt, system_prompt, high_thinking=HIGH_THINKING_DEFAULT):
     api_key = os.environ.get("GEMINI_API_KEY", "").strip() or GEMINI_API_KEY
-    if not api_key or api_key.startswith("AQ."):
+    if not api_key:
         return None, "বৈধ Gemini API Key (AIza...) সেট করা নেই।"
 
     effective_sys = system_prompt + (HIGH_THINKING_ADDON if high_thinking else "")
