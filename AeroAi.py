@@ -2337,12 +2337,24 @@ PIN_LOCK = threading.Lock()
 
 
 def _extract_and_check_pin(query_text):
-    text = str(query_text or "")
-    m = re.search(r"\bpin[:\s-]*([0-9]{4,8})\b", text, flags=re.IGNORECASE)
-    if m and m.group(1) == DEFAULT_PC_PIN:
-        cleaned = re.sub(r"\bpin[:\s-]*[0-9]{4,8}\b", "", text, flags=re.IGNORECASE).strip()
-        return True, cleaned
-    return False, text
+    text = str(query_text or "").strip()
+    if not text:
+        return False, text, False
+
+    expected_pin = str(DEFAULT_PC_PIN or "").strip()
+    # Match "pin 1234", "pin: 1234", "pin-0x5F3759DF", or exact standalone pin like "1234"
+    m = re.search(r"\bpin[:\s-]*([A-Za-z0-9_@#$-]{2,32})\b", text, flags=re.IGNORECASE)
+    if m:
+        candidate = m.group(1)
+        if expected_pin and candidate.lower() == expected_pin.lower():
+            cleaned = re.sub(r"\bpin[:\s-]*[A-Za-z0-9_@#$-]{2,32}\b", "", text, flags=re.IGNORECASE).strip()
+            return True, cleaned, (len(cleaned) == 0)
+        return False, text, False
+
+    if expected_pin and text.lower() == expected_pin.lower():
+        return True, "", True
+
+    return False, text, False
 
 
 def _is_pin_session_valid():
@@ -2712,10 +2724,15 @@ if REMOTE_ACCESS_AVAILABLE:
             if any(k in low_c for k in ["3d map", "map", "ম্যাপ", "location", "লোকেশন", "cctv", "camera"]):
                 map_url = f"/show_map?lat={LATEST_DEVICE_COORDS['lat']}&lon={LATEST_DEVICE_COORDS['lon']}&zoom=16"
 
-            pin_ok, cleaned_cmd = _extract_and_check_pin(cleaned)
+            pin_ok, cleaned_cmd, pin_only = _extract_and_check_pin(cleaned)
             if pin_ok:
                 with PIN_LOCK:
                     PIN_UNLOCKED_UNTIL = time.time() + 1800
+                if pin_only:
+                    return jsonify({
+                        "status": "unlocked",
+                        "reply": "পিন সঠিক হয়েছে ওমর! ৩০ মিনিটের জন্য ল্যাপটপ কন্ট্রোল আনলক করা হয়েছে। এখন `open fb`, `close fb`, `volume up` ইত্যাদি কমান্ড দাও।"
+                    })
                 cleaned = cleaned_cmd or cleaned
 
             remote_action = _classify_remote_pc_action(cleaned)
