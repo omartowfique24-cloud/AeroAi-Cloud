@@ -1340,7 +1340,21 @@ HTML_INTERFACE = """<!DOCTYPE html>
             align-self: flex-start;
             max-width: 92%;
             white-space: pre-line;
+            position: relative;
         }
+        .msg-copy-btn {
+            margin-top: 8px;
+            background: #282a2c;
+            color: #a8c7fa;
+            border: 1px solid #3c4043;
+            border-radius: 10px;
+            padding: 3px 9px;
+            font-size: 11px;
+            font-weight: 600;
+            cursor: pointer;
+            display: inline-block;
+        }
+        .msg-copy-btn:hover { background: #333537; }
         .ai-msg a, .user-msg a {
             color: #8ab4f8;
             text-decoration: underline;
@@ -1629,6 +1643,22 @@ HTML_INTERFACE = """<!DOCTYPE html>
     </div>
 
     <script>
+        function copyChatMessage(index, btnEl) {
+            const sess = getActiveSession();
+            const msg = sess && sess.messages && sess.messages[index];
+            if (!msg) return;
+            const rawText = String(msg.text || "");
+            if (navigator.clipboard && navigator.clipboard.writeText) {
+                navigator.clipboard.writeText(rawText).then(() => {
+                    if (btnEl) {
+                        const prev = btnEl.innerText;
+                        btnEl.innerText = "✅ Copied";
+                        setTimeout(() => { btnEl.innerText = prev; }, 1200);
+                    }
+                }).catch(() => {});
+            }
+        }
+
         function escapeHtml(value) {
             return String(value ?? "").replace(/[&<>"']/g, ch => ({
                 "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"
@@ -1748,10 +1778,13 @@ HTML_INTERFACE = """<!DOCTYPE html>
             const sess = getActiveSession();
             const log = document.getElementById("log");
             if (!log) return;
-            log.innerHTML = sess.messages.map(m => {
+            log.innerHTML = sess.messages.map((m, idx) => {
                 const cls = m.role === "user" ? "log-msg user-msg" : "log-msg ai-msg";
                 const styleAttr = m.color ? ` style="color:${escapeHtml(m.color)};"` : "";
-                return `<div class="${cls}"${styleAttr}>${linkifyEscapedText(m.text)}</div>`;
+                const copyBtn = m.role === "ai"
+                    ? `<div><button type="button" class="msg-copy-btn" onclick="copyChatMessage(${idx}, this)">📋 Copy</button></div>`
+                    : "";
+                return `<div class="${cls}"${styleAttr}>${linkifyEscapedText(m.text)}${copyBtn}</div>`;
             }).join("");
             log.scrollTop = log.scrollHeight;
         }
