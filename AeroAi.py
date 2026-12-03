@@ -70,28 +70,55 @@ try:
 except Exception:
     PYQT_AVAILABLE = False
 
-DEFAULT_GEMINI_API_KEY = "AQ.Ab8RN6L97mwWY2kRwbgGuhNYOohiqyXfn9ThYdRpE6N5J-Ux4A"
-GEMINI_API_KEY = (os.environ.get("GEMINI_API_KEY", "").strip() or DEFAULT_GEMINI_API_KEY)
+# ==============================================================================
+# ১. ওমরের পার্সোনাল কনফিগ, HIGH THINKING, SMS, GMAIL ও VOICE কোড সেটিংস
+# ==============================================================================
+DEFAULT_GEMINI_API_KEY = ""
+GEMINI_API_KEY = os.environ.get("GEMINI_API_KEY", "").strip() or DEFAULT_GEMINI_API_KEY
 GEMINI_MODEL_NAME = "gemini-2.5-flash"
+
+HIGH_THINKING_DEFAULT = True  # High Thinking ডিফল্টভাবে চালু থাকবে
+VOICE_PASSPHRASE = os.environ.get("AERO_VOICE_PASSPHRASE", "omar aero").strip().lower()  # এখানে তোমার ভয়েস কোড দাও
+
+DEFAULT_SMS_API_URL = "https://your-sms-gateway-url/api/send"  # এখানে তোমার SMS URL দাও
+DEFAULT_SMS_API_KEY = "YOUR_SMS_API_KEY"                       # এখানে তোমার SMS API Key দাও
+
+SECURITY_STATE = {
+    "is_authenticated": True,
+    "waiting_for_pin": False,
+    "secret_pin": os.environ.get("AERO_PIN", ""),
+    "user_phone": os.environ.get("AERO_ALERT_PHONE", "01708323751").strip(),         # তোমার ফোন নম্বর
+    "user_email": os.environ.get("AERO_ALERT_EMAIL", "omartowfique24@gmail.com").strip(),  # তোমার Gmail
+    "gmail_app_password": os.environ.get("GMAIL_APP_PASSWORD", "").strip(),          # ১৬ অক্ষরের Google App Password
+}
+# ==============================================================================
+
 VOICE_TIMEOUT = 5
 VOICE_PHRASE_LIMIT = 8
 DUPLICATE_COMMAND_SECONDS = 1.5
+
+UNIVERSAL_LANGUAGE_SYSTEM_PROMPT = (
+    "You are AeRo Ai, the personal AI assistant created for Omar (ওমর), a 1st-year HSC Science college student "
+    "who also studies programming (Python, C, C++, HTML), cybersecurity, and data science. "
+    "Always address him politely as 'ওমর' (or 'Omar' when replying in English). "
+    "Understand Bengali, English, Banglish (Romanized Bengali), and any world language carefully. "
+    "Decode Banglish words accurately (for example: 'poralekha/poralekhi' = studies/academics, 'scicen/science project' = science project, "
+    "'bahini' = armed forces/military/navy/air force, 'sarkular/circular' = recruitment notice/circular, 'nobaninir/noubahini' = Bangladesh Navy). "
+    "Reply clearly, directly, and accurately in natural Bengali (or matching the user's language when they write in English). "
+    "If a question asks about live/current circulars, real-time news, or unverified facts, do not fabricate or guess—state clearly that live verification is not available."
+)
+
+HIGH_THINKING_ADDON = (
+    "\n\n[HIGH THINKING MODE ACTIVE]: Think deeply and verify every step carefully before responding. "
+    "Break down complex science, math, coding, or logical problems clearly step-by-step, check edge cases, "
+    "and provide a thorough, accurate, well-structured answer."
+)
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 UPLOAD_FOLDER = os.path.join(BASE_DIR, "aero_uploads")
 os.makedirs(UPLOAD_FOLDER, exist_ok=True)
 
-SECURITY_STATE = {
-    "is_authenticated": True,
-    "waiting_for_pin": False,
-    "secret_pin": os.environ.get("753698", ""),
-    "user_phone": os.environ.get("01708323751", "").strip(),
-    "user_email": os.environ.get("omartowfique24@gmail.com", "").strip(),
-    "gmail_app_password": "",
-}
-
 OTP_LOCK = threading.Lock()
-VOICE_PASSPHRASE = os.environ.get("AERO_VOICE_PASSPHRASE", "aero unlock").strip().lower()
 OTP_TTL_SECONDS = 180
 UNLOCK_DURATION_SECONDS = 600
 ACTIVE_OTP_STATE = {
@@ -102,11 +129,13 @@ ACTIVE_OTP_STATE = {
     "voice_verified": False,
 }
 
+
 def _check_voice_passphrase(phrase):
     cleaned = re.sub(r"\s+", " ", str(phrase or "").strip().lower())
     if not cleaned:
         return False
     return cleaned == VOICE_PASSPHRASE or VOICE_PASSPHRASE in cleaned
+
 
 def _issue_laptop_otp(face_captured=False, voice_verified=False):
     code = f"{secrets.randbelow(1000000):06d}"
@@ -129,6 +158,7 @@ def _issue_laptop_otp(face_captured=False, voice_verified=False):
         "sms_sent": bool(sms_sent),
     }
 
+
 def _verify_laptop_otp(otp_val):
     cleaned = re.sub(r"\D", "", str(otp_val or "").strip())
     now = time.time()
@@ -144,9 +174,11 @@ def _verify_laptop_otp(otp_val):
         ACTIVE_OTP_STATE["verified_until"] = now + UNLOCK_DURATION_SECONDS
         return True, "Laptop Control আনলক হয়েছে।"
 
+
 def _is_laptop_control_unlocked():
     with OTP_LOCK:
         return time.time() < ACTIVE_OTP_STATE.get("verified_until", 0.0)
+
 
 LAST_KNOWN_VILLAGE = {"name": None}
 CONNECTED_DEVICES = {}
@@ -166,12 +198,14 @@ PUBLIC_CAMERA_LOCATIONS = [
     {"area": "Chattogram - Agrabad / GEC Circle", "type": "Public Traffic & Highway Cam", "stream_url": "https://www.youtube.com/embed/live_stream?channel=UCupvZG-5ko_eiXAupbDfxWw"},
 ]
 
+
 def get_public_camera_directory():
     lines = ["[AeRo PUBLIC TRAFFIC & CCTV CAMERA DIRECTORY]:"]
     for idx, cam in enumerate(PUBLIC_CAMERA_LOCATIONS, 1):
         lines.append(f"{idx}. {cam['area']} — {cam['type']}")
     lines.append("• Note: শুধুমাত্র যেসব পাবলিক/ওপেন স্ট্রিম বা ক্যামেরা তথ্য উন্মুক্তভাবে শেয়ার করা আছে, সেগুলোই এখানে তালিকাভুক্ত।")
     return "\n".join(lines)
+
 
 def scan_and_neutralize_threats(text_or_query):
     raw = str(text_or_query or "")
@@ -188,6 +222,7 @@ def scan_and_neutralize_threats(text_or_query):
         return False, raw, "Sir, opening executable/script files is blocked for your safety."
     return True, raw, None
 
+
 CIRCULAR_SOURCES = []
 SENT_CIRCULAR_LINKS = set()
 
@@ -195,8 +230,8 @@ SENT_CIRCULAR_LINKS = set()
 def send_email_alert(subject, body):
     sender_email = SECURITY_STATE.get("user_email", "").strip()
     app_password = os.environ.get("GMAIL_APP_PASSWORD", "").strip() or SECURITY_STATE.get("gmail_app_password", "").strip()
-    if not sender_email or not app_password or app_password == "your_gmail_app_password_here":
-        return False, "Gmail App Password সেট করা নেই।"
+    if not sender_email or sender_email == "yourname@gmail.com" or not app_password or app_password == "your_gmail_app_password_here":
+        return False, "Gmail বা App Password সেট করা নেই।"
     try:
         msg = EmailMessage()
         msg["Subject"] = subject
@@ -212,15 +247,15 @@ def send_email_alert(subject, body):
 
 
 def send_sms_alert(message_text, target_phone=""):
-    sms_api_url = os.environ.get("SMS_API_URL", "").strip()
-    sms_api_key = os.environ.get("SMS_API_KEY", "").strip()
+    sms_api_url = (os.environ.get("SMS_API_URL", "") or DEFAULT_SMS_API_URL).strip()
+    sms_api_key = (os.environ.get("SMS_API_KEY", "") or DEFAULT_SMS_API_KEY).strip()
     raw_phone = (target_phone or SECURITY_STATE.get("user_phone", "") or "").strip()
     phone = re.sub(r"[\s()-]", "", raw_phone)
-    if not sms_api_url:
+    if not sms_api_url or "your-sms-gateway-url" in sms_api_url:
         return False, "SMS_API_URL সেট করা নেই।"
-    if not sms_api_key:
+    if not sms_api_key or sms_api_key == "YOUR_SMS_API_KEY":
         return False, "SMS_API_KEY সেট করা নেই।"
-    if not phone or not re.fullmatch(r"\+?[0-9]{7,15}", phone):
+    if not phone or phone == "017xxxxxxxx" or not re.fullmatch(r"\+?[0-9]{7,15}", phone):
         return False, "সঠিক ফোন নম্বর দিন।"
     clean_msg = str(message_text or "").strip()[:480]
     if not clean_msg:
@@ -375,7 +410,7 @@ def inspect_media_social_presence(filename, context_hint=""):
     mime_type = _guess_mime_type(safe_rel)
 
     gemini_summary = ""
-    api_key = (os.environ.get("GEMINI_API_KEY", "").strip() or GEMINI_API_KEY or DEFAULT_GEMINI_API_KEY)
+    api_key = os.environ.get("GEMINI_API_KEY", "").strip() or GEMINI_API_KEY
     if GEMINI_SDK_AVAILABLE and api_key and google_genai is not None and genai_types is not None and mime_type.startswith("image/"):
         try:
             client = google_genai.Client(api_key=api_key)
@@ -431,64 +466,165 @@ def get_prayer_times():
     )
 
 
-def _ask_gemini_fast(prompt, system_prompt):
-    api_key = (os.environ.get("GEMINI_API_KEY", "").strip() or GEMINI_API_KEY or DEFAULT_GEMINI_API_KEY)
-    if not GEMINI_SDK_AVAILABLE or not api_key or google_genai is None:
-        return None
+def _resolve_ollama_model(host):
+    configured = (os.environ.get("OLLAMA_MODEL", "") or "").strip()
+    try:
+        resp = requests.get(f"{host.rstrip('/')}/api/tags", timeout=3)
+        if resp.ok:
+            models = [m.get("name", "") for m in (resp.json().get("models") or []) if m.get("name")]
+            if configured and configured in models:
+                return configured
+            if configured:
+                prefix_match = next((m for m in models if m.startswith(configured + ":")), None)
+                if prefix_match:
+                    return prefix_match
+            preferred = ["qwen2.5:3b", "llama3.2:3b", "qwen2.5:7b", "qwen2.5", "llama3.1:8b", "llama3.1", "llama3", "gemma2"]
+            for pref in preferred:
+                exact_or_tag = next((m for m in models if m == pref or m.startswith(pref + ":")), None)
+                if exact_or_tag:
+                    return exact_or_tag
+            if models:
+                return models[0]
+    except Exception:
+        pass
+    return configured or "qwen2.5:3b"
+
+
+def _ask_gemini_fast(prompt, system_prompt, high_thinking=HIGH_THINKING_DEFAULT):
+    api_key = os.environ.get("GEMINI_API_KEY", "").strip() or GEMINI_API_KEY
+    if not api_key or api_key.startswith("AQ."):
+        return None, "বৈধ Gemini API Key (AIza...) সেট করা নেই।"
+
+    effective_sys = system_prompt + (HIGH_THINKING_ADDON if high_thinking else "")
+
+    if GEMINI_SDK_AVAILABLE and google_genai is not None:
+        try:
+            client = google_genai.Client(api_key=api_key)
+            cfg = None
+            if genai_types is not None:
+                thinking_budget = 4096 if high_thinking else 0
+                cfg = genai_types.GenerateContentConfig(
+                    system_instruction=effective_sys,
+                    thinking_config=genai_types.ThinkingConfig(thinking_budget=thinking_budget),
+                )
+            resp = client.models.generate_content(
+                model=GEMINI_MODEL_NAME,
+                contents=prompt if cfg else f"{effective_sys}\n\nUser: {prompt}",
+                config=cfg,
+            )
+            text = (getattr(resp, "text", None) or "").strip()
+            if text:
+                return text, None
+        except Exception as e:
+            print(f"Gemini SDK error: {e}")
 
     try:
-        client = google_genai.Client(api_key=api_key)
-        resp = client.models.generate_content(
-            model=GEMINI_MODEL_NAME,
-            contents=f"{system_prompt}\n\nUser: {prompt}",
-        )
-        text = (getattr(resp, "text", None) or "").strip()
-        return text or None
+        url = f"https://generativelanguage.googleapis.com/v1beta/models/{GEMINI_MODEL_NAME}:generateContent"
+        payload = {
+            "systemInstruction": {"parts": [{"text": effective_sys}]},
+            "contents": [{"parts": [{"text": prompt}]}],
+            "generationConfig": {
+                "thinkingConfig": {"thinkingBudget": 4096 if high_thinking else 0}
+            },
+        }
+        headers = {
+            "Content-Type": "application/json",
+            "x-goog-api-key": api_key,
+        }
+        r = requests.post(url, headers=headers, json=payload, timeout=20 if high_thinking else 12)
+        if r.ok:
+            data = r.json()
+            candidates = data.get("candidates") or []
+            if candidates:
+                parts = ((candidates[0].get("content") or {}).get("parts")) or []
+                txt = "".join(p.get("text", "") for p in parts if not p.get("thought")).strip()
+                if txt:
+                    return txt, None
+        return None, f"Gemini API HTTP {r.status_code}"
     except Exception as e:
-        print(f"Gemini error: {e}")
-        return None
+        print(f"Gemini REST error: {e}")
+        return None, str(e)
 
 
-def _ask_ollama(prompt, system_prompt=""):
-    if not OLLAMA_SDK_AVAILABLE or ollama is None:
-        return None
+def _ask_ollama(prompt, system_prompt="", high_thinking=HIGH_THINKING_DEFAULT):
     if os.environ.get("RENDER") and not os.environ.get("OLLAMA_HOST"):
-        return None
-    host = os.environ.get("OLLAMA_HOST", "http://127.0.0.1:11434")
-    model = os.environ.get("OLLAMA_MODEL", "llama3")
-    persona = system_prompt or (
-        "You are AeRo Ai, a helpful assistant. Understand Bengali, English, and Banglish. "
-        "Answer clearly and concisely."
-    )
+        return None, "Render ক্লাউড এনভায়রনমেন্টে লোকাল Ollama নেই।"
+    host = (os.environ.get("OLLAMA_HOST", "http://127.0.0.1:11434") or "http://127.0.0.1:11434").strip()
+    model = _resolve_ollama_model(host)
+    base_persona = system_prompt or UNIVERSAL_LANGUAGE_SYSTEM_PROMPT
+    persona = base_persona + (HIGH_THINKING_ADDON if high_thinking else "")
+    num_predict = 768 if high_thinking else 256
+    req_timeout = 180 if high_thinking else 120
+
     try:
-        client = ollama.Client(host=host, timeout=3)
-        response = client.chat(model=model, messages=[
-            {"role": "system", "content": persona},
-            {"role": "user", "content": prompt},
-        ])
-        content = response.get("message", {}).get("content", "")
-        return content.strip() or None
+        res = requests.post(
+            f"{host.rstrip('/')}/api/chat",
+            json={
+                "model": model,
+                "stream": False,
+                "keep_alive": "15m",
+                "options": {"temperature": 0.25 if high_thinking else 0.3, "num_predict": num_predict},
+                "messages": [
+                    {"role": "system", "content": persona},
+                    {"role": "user", "content": prompt},
+                ],
+            },
+            timeout=req_timeout,
+        )
+        if res.ok:
+            content = ((res.json().get("message") or {}).get("content") or "").strip()
+            if content:
+                return content, None
+        return None, f"Ollama HTTP {res.status_code} ({model})"
     except Exception as exc:
-        print(f"Ollama unavailable ({host}, model={model}): {exc}")
-        return None
+        print(f"Ollama HTTP unavailable ({host}, model={model}): {exc}")
+
+    if OLLAMA_SDK_AVAILABLE and ollama is not None:
+        try:
+            client = ollama.Client(host=host, timeout=req_timeout)
+            response = client.chat(
+                model=model,
+                keep_alive="15m",
+                options={"temperature": 0.25 if high_thinking else 0.3, "num_predict": num_predict},
+                messages=[
+                    {"role": "system", "content": persona},
+                    {"role": "user", "content": prompt},
+                ],
+            )
+            content = (response.get("message") or {}).get("content", "")
+            if content.strip():
+                return content.strip(), None
+        except Exception as exc:
+            print(f"Ollama SDK unavailable ({host}, model={model}): {exc}")
+            return None, f"Ollama সংযোগ ব্যর্থ ({model}): {exc}"
+
+    return None, f"Ollama সার্ভারে ({host}) সংযোগ করা যায়নি।"
 
 
-def _build_cloud_study_notes(topic, prompt):
-    notes = _ask_gemini_fast(
+def _build_cloud_study_notes(topic, prompt, high_thinking=HIGH_THINKING_DEFAULT):
+    notes, _ = _ask_gemini_fast(
         f"Write clear, structured study notes on: '{topic}'. Request: {prompt}",
-        "You are AeRo Study Notes generator. Give concise bullet points and key takeaways."
+        f"{UNIVERSAL_LANGUAGE_SYSTEM_PROMPT} Give concise bullet points and key takeaways.",
+        high_thinking=high_thinking,
     )
     if notes:
         return notes
-    local_notes = _ask_ollama(
+    local_notes, _ = _ask_ollama(
         f"Write clear, structured study notes on: '{topic}'.",
-        "You are AeRo Study Notes generator. Give concise bullet points and key takeaways."
+        f"{UNIVERSAL_LANGUAGE_SYSTEM_PROMPT} Give concise bullet points and key takeaways.",
+        high_thinking=high_thinking,
     )
     return local_notes or f"Study notes on {topic}."
 
 
-def ask_ai_brain(prompt, system_prompt="", client_mode="auto"):
+def ask_ai_brain(prompt, system_prompt="", client_mode="auto", high_thinking=HIGH_THINKING_DEFAULT):
     try:
+        if _check_voice_passphrase(prompt):
+            with OTP_LOCK:
+                ACTIVE_OTP_STATE["voice_verified"] = True
+                ACTIVE_OTP_STATE["verified_until"] = time.time() + UNLOCK_DURATION_SECONDS
+            return "স্বাগতম ওমর! তোমার ভয়েস কোড মিলেছে—আমি তোমাকে চিনতে পেরেছি এবং সিস্টেম আনলক করা হয়েছে।"
+
         low_p = (prompt or "").lower()
         if any(k in low_p for k in ["prayer", "namaz", "namazer somoy", "নামাজ"]):
             return get_prayer_times()
@@ -496,11 +632,14 @@ def ask_ai_brain(prompt, system_prompt="", client_mode="auto"):
         if any(k in low_p for k in ["cctv", "camera locations", "kothai kothai camera", "কই কই ক্যামেরা", "কোথায় কোথায় ক্যামেরা", "traffic camera"]):
             return get_public_camera_directory()
 
-        if any(k in low_p for k in ["circular", "সার্কুলার", "বাহিনী"]):
+        if any(k in low_p for k in ["circular", "sarkular", "সার্কুলার", "বাহিনী", "bahini", "nobanini", "noubahini"]):
             alerts = check_force_job_circulars()
             if alerts:
                 return "নতুন সার্কুলার পাওয়া গেছে ও ইমেইল/SMS-এ পাঠানো হয়েছে:\n" + "\n".join(alerts)
-            return "সার্কুলার স্ক্যান সম্পন্ন হয়েছে। নতুন কোনো লিংক পাওয়া যায়নি বা CIRCULAR_SOURCES খালি।"
+            return (
+                "ওমর, বর্তমানে `CIRCULAR_SOURCES` খালি থাকায় লাইভ সার্কুলার এসেছে কি না তা যাচাই করা যাচ্ছে না। "
+                "অফিশিয়াল পোর্টাল সরাসরি চেক করো, অথবা `CIRCULAR_SOURCES`-এ লিংক যুক্ত করলে আমি স্ক্যান করে জানাব।"
+            )
 
         if "pdf" in low_p:
             topic = re.sub(
@@ -513,38 +652,41 @@ def ask_ai_brain(prompt, system_prompt="", client_mode="auto"):
                 topic = "General Study Topic"
 
             if client_mode == "phone" or os.environ.get("RENDER"):
-                return _build_cloud_study_notes(topic, prompt)
+                return _build_cloud_study_notes(topic, prompt, high_thinking=high_thinking)
 
             study_prompt = f"Write concise study notes on: '{topic}'."
-            notes = _ask_gemini_fast(study_prompt, "Write concise, structured study notes.") or f"Study notes on {topic}."
+            local_n, _ = _ask_ollama(study_prompt, f"{UNIVERSAL_LANGUAGE_SYSTEM_PROMPT} Write concise, structured study notes.", high_thinking=high_thinking)
+            gem_n, _ = _ask_gemini_fast(study_prompt, f"{UNIVERSAL_LANGUAGE_SYSTEM_PROMPT} Write concise, structured study notes.", high_thinking=high_thinking)
+            notes = local_n or gem_n or f"Study notes on {topic}."
             ok, path_or_err = generate_study_pdf(topic, notes)
             if ok:
                 return f"ওমর, '{topic}' স্টাডি PDF সেভ হয়েছে: {path_or_err}"
             return f"ফাইল সেভ হয়েছে: {path_or_err}"
 
-        default_persona = (
-            "You are AeRo Ai, Omar's ultra-fast AI assistant. Reply instantly in 1-2 short sentences in Bengali, English, or Banglish."
-        )
-        sys_instruction = system_prompt or default_persona
+        sys_instruction = system_prompt or UNIVERSAL_LANGUAGE_SYSTEM_PROMPT
 
         if client_mode == "phone" or os.environ.get("RENDER"):
-            gem_reply = _ask_gemini_fast(prompt, sys_instruction)
+            gem_reply, gem_err = _ask_gemini_fast(prompt, sys_instruction, high_thinking=high_thinking)
             if gem_reply:
                 return gem_reply
-            local_reply = _ask_ollama(prompt, sys_instruction)
+            local_reply, local_err = _ask_ollama(prompt, sys_instruction, high_thinking=high_thinking)
             if local_reply:
                 return local_reply
-            return f"ওমর, '{prompt}' মেসেজটি পেয়েছি। এখন ক্লাউড বা লোকাল AI অফলাইন/ব্যস্ত আছে।"
+            return f"Cloud ও Ollama উভয়টিতেই সমস্যা হয়েছে—Cloud: {gem_err or 'No reply'} | Ollama: {local_err or 'No reply'}"
 
-        local_reply = _ask_ollama(prompt, sys_instruction)
+        local_reply, local_err = _ask_ollama(prompt, sys_instruction, high_thinking=high_thinking)
         if local_reply:
             return local_reply
 
-        gem_reply = _ask_gemini_fast(prompt, sys_instruction)
+        gem_reply, gem_err = _ask_gemini_fast(prompt, sys_instruction, high_thinking=high_thinking)
         if gem_reply:
             return gem_reply
 
-        return f"ওমর, '{prompt}' মেসেজটি পেয়েছি। লোকাল Ollama চালু করলে বা সঠিক Gemini API Key দিলে সরাসরি পূর্ণ AI উত্তর পাবে।"
+        return (
+            f"Ollama ও Cloud/Gemini কোনোটি থেকেই উত্তর আসেনি।\n"
+            f"• Ollama: {local_err or 'সাড়া দেয়নি'} (ছোট মডেল যেমন `qwen2.5:3b` নামিয়ে দেখতে পারো)\n"
+            f"• Cloud/Gemini: {gem_err or 'API key বা নেটওয়ার্ক চেক করো'}"
+        )
     except Exception as e:
         return f"AI Error: {e}"
 
@@ -555,18 +697,22 @@ duplicate_lock = threading.Lock()
 last_command_text = ""
 last_command_time = 0.0
 
+
 class HUDComm(QObject if PYQT_AVAILABLE else object):
     if PYQT_AVAILABLE:
         update_status = pyqtSignal(str)
         update_subtitle = pyqtSignal(str)
+
     def __init__(self):
         if PYQT_AVAILABLE:
             super().__init__()
+
 
 comm = HUDComm()
 if not PYQT_AVAILABLE:
     comm.update_status = type('obj', (object,), {'emit': lambda self, x: None})()
     comm.update_subtitle = type('obj', (object,), {'emit': lambda self, x: None})()
+
 
 def _tts_worker_loop():
     if not DESKTOP_LIBS_AVAILABLE:
@@ -590,15 +736,20 @@ def _tts_worker_loop():
         except Exception as e:
             print(f"TTS Speak Error: {e}")
 
+
 if DESKTOP_LIBS_AVAILABLE:
     threading.Thread(target=_tts_worker_loop, daemon=True).start()
+
 
 def speak(text):
     if not text:
         return
     clean_text = str(text).strip()
     print(f"AERO AI: {clean_text}")
-    comm.update_subtitle.emit(f"AERO AI: {clean_text}")
+    try:
+        comm.update_subtitle.emit(f"AERO AI: {clean_text}")
+    except Exception:
+        pass
     if DESKTOP_LIBS_AVAILABLE:
         while tts_queue.qsize() > 2:
             try:
@@ -606,6 +757,7 @@ def speak(text):
             except queue.Empty:
                 break
         tts_queue.put(clean_text[:250])
+
 
 WEBSITES_MAP = {
     "youtube": "https://www.youtube.com",
@@ -627,6 +779,7 @@ WEBSITES_MAP = {
     "gmail": "https://mail.google.com",
 }
 
+
 def _resolve_website_url(target_name):
     cleaned = re.sub(r"^(https?://|www\.)", "", (target_name or "").strip().lower()).strip("/")
     if not cleaned:
@@ -641,6 +794,7 @@ def _resolve_website_url(target_name):
     if re.fullmatch(r"[a-z0-9-]{2,30}", cleaned):
         return cleaned, f"https://www.{cleaned}.com"
     return None, None
+
 
 def control_laptop(query_text):
     if not DESKTOP_LIBS_AVAILABLE:
@@ -749,6 +903,7 @@ def control_laptop(query_text):
         print(f"Desktop Control Error: {e}")
     return False, None
 
+
 def is_duplicate_command(query):
     global last_command_text, last_command_time
     now = time.time()
@@ -759,6 +914,7 @@ def is_duplicate_command(query):
         last_command_text = norm
         last_command_time = now
     return False
+
 
 def voice_listener_loop():
     if not DESKTOP_LIBS_AVAILABLE:
@@ -783,13 +939,19 @@ def voice_listener_loop():
                     pass
             if query and not is_duplicate_command(query):
                 comm.update_subtitle.emit(f"You: {query}")
+                if _check_voice_passphrase(query):
+                    with OTP_LOCK:
+                        ACTIVE_OTP_STATE["voice_verified"] = True
+                        ACTIVE_OTP_STATE["verified_until"] = time.time() + UNLOCK_DURATION_SECONDS
+                    speak("Voice identity verified, Omar sir. System unlocked.")
+                    continue
                 is_safe, cleaned, threat_msg = scan_and_neutralize_threats(query)
                 if not is_safe:
                     speak(threat_msg)
                     continue
                 handled, action_reply = control_laptop(cleaned)
                 if not handled:
-                    speak(ask_ai_brain(cleaned, client_mode="pc"))
+                    speak(ask_ai_brain(cleaned, client_mode="pc", high_thinking=HIGH_THINKING_DEFAULT))
                 elif action_reply:
                     speak(action_reply)
         except sr.WaitTimeoutError:
@@ -797,39 +959,40 @@ def voice_listener_loop():
         except Exception:
             time.sleep(1)
 
+
 class HologramHUD(QMainWindow):
     def __init__(self):
         super().__init__()
         self.setWindowFlags(Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint)
         self.setAttribute(Qt.WA_TranslucentBackground)
-        self.setGeometry(80, 80, 1000, 560)
+        self.setGeometry(880, 110, 460, 490)
         self.angle = 0.0
 
         self.cmd_input = QLineEdit(self)
-        self.cmd_input.setGeometry(520, 90, 420, 48)
+        self.cmd_input.setGeometry(30, 18, 400, 40)
         self.cmd_input.setPlaceholderText("Ask AeRo Terminal: Study PDF, or query...")
         self.cmd_input.setStyleSheet(
             "background-color: rgba(5, 15, 30, 245); color: #00f0ff; "
-            "border: 2px solid #ff007f; border-radius: 12px; padding: 10px; font-family: Consolas; font-size: 15px;"
+            "border: 2px solid #ff007f; border-radius: 12px; padding: 8px; font-family: Consolas; font-size: 13px;"
         )
         self.cmd_input.returnPressed.connect(self.handle_typed_command)
 
         self.exec_btn = QPushButton("AERO EXECUTE", self)
-        self.exec_btn.setGeometry(520, 150, 420, 44)
+        self.exec_btn.setGeometry(30, 64, 400, 36)
         self.exec_btn.setStyleSheet(
             "QPushButton { background: qlineargradient(x1:0, y1:0, x2:1, y2:0, stop:0 #ff007f, stop:1 #00f0ff); "
-            "color: #000; font-weight: bold; border-radius: 12px; font-family: Consolas; font-size: 15px; }"
+            "color: #000; font-weight: bold; border-radius: 12px; font-family: Consolas; font-size: 13px; }"
             "QPushButton:hover { background: #00f0ff; }"
         )
         self.exec_btn.clicked.connect(self.handle_typed_command)
 
         self.reply_label = QLabel("Welcome back, Omar sir. AeRo Telemetry Radar Online.", self)
-        self.reply_label.setGeometry(520, 210, 420, 300)
+        self.reply_label.setGeometry(30, 108, 400, 130)
         self.reply_label.setWordWrap(True)
         self.reply_label.setAlignment(Qt.AlignTop | Qt.AlignLeft)
         self.reply_label.setStyleSheet(
             "background-color: rgba(0, 0, 0, 230); color: #39ff14; "
-            "border: 2px solid rgba(255, 0, 127, 200); border-radius: 14px; padding: 15px; font-family: Consolas; font-size: 14px;"
+            "border: 2px solid rgba(255, 0, 127, 200); border-radius: 14px; padding: 10px; font-family: Consolas; font-size: 12px;"
         )
 
         self.timer = QTimer(self)
@@ -854,7 +1017,7 @@ class HologramHUD(QMainWindow):
             return
         handled, action_reply = control_laptop(cleaned)
         if not handled:
-            speak(ask_ai_brain(cleaned, client_mode="pc"))
+            speak(ask_ai_brain(cleaned, client_mode="pc", high_thinking=HIGH_THINKING_DEFAULT))
         elif action_reply:
             speak(action_reply)
 
@@ -873,32 +1036,32 @@ class HologramHUD(QMainWindow):
     def paintEvent(self, event):
         painter = QPainter(self)
         painter.setRenderHint(QPainter.Antialiasing)
-        cx, cy = 250, 280
+        cx, cy = 230, 365
         center = QPoint(cx, cy)
 
         painter.setPen(QPen(QColor(0, 240, 255, 110), 1.5, Qt.DashLine))
-        painter.drawEllipse(center, 210, 145)
-        painter.drawEllipse(center, 130, 210)
+        painter.drawEllipse(center, 115, 78)
+        painter.drawEllipse(center, 78, 115)
         painter.setPen(QPen(QColor(0, 240, 255, 185), 2))
-        painter.drawEllipse(center, 180, 180)
+        painter.drawEllipse(center, 95, 95)
         rad = math.radians(self.angle)
         painter.setBrush(QBrush(QColor(255, 0, 127)))
-        painter.drawEllipse(QPoint(cx + int(180 * math.cos(rad)), cy + int(180 * math.sin(rad))), 6, 6)
+        painter.drawEllipse(QPoint(cx + int(95 * math.cos(rad)), cy + int(95 * math.sin(rad))), 5, 5)
         painter.setPen(QPen(QColor(255, 0, 127, 200), 2))
-        painter.drawEllipse(center, 140, 140)
+        painter.drawEllipse(center, 65, 65)
 
         now = datetime.datetime.now()
         date_str = now.strftime("%d %b %Y").upper()
         time_str = now.strftime("%H:%M:%S")
 
-        painter.setFont(QFont("Consolas", 10, QFont.Bold))
+        painter.setFont(QFont("Consolas", 9, QFont.Bold))
         painter.setPen(QColor(0, 240, 255))
-        painter.drawText(cx + 180, cy - 90, "AERO RADAR: SECURE")
-        painter.drawText(cx + 180, cy + 80, "TEMP: 28°C")
+        painter.drawText(cx + 102, cy - 55, "RADAR: SECURE")
+        painter.drawText(cx + 102, cy + 65, "TEMP: 28°C")
 
         painter.setPen(QColor(255, 0, 127))
-        painter.drawText(cx - 235, cy - 90, date_str)
-        painter.drawText(cx - 235, cy + 80, time_str)
+        painter.drawText(cx - 205, cy - 55, date_str)
+        painter.drawText(cx - 205, cy + 65, time_str)
 
 
 HTML_INTERFACE = """<!DOCTYPE html>
@@ -910,8 +1073,7 @@ HTML_INTERFACE = """<!DOCTYPE html>
         * { box-sizing: border-box; }
         html, body {
             width: 100%;
-            min-width: 0;
-            height: 100%;
+            min-height: 100vh;
             margin: 0;
             padding: 0;
             background-color: #131314;
@@ -922,13 +1084,10 @@ HTML_INTERFACE = """<!DOCTYPE html>
         .gemini-shell {
             display: flex;
             min-height: 100vh;
-            height: 100vh;
             width: 100%;
-            max-width: 100vw;
-            overflow: hidden;
         }
         .left-rail {
-            width: 270px;
+            width: 260px;
             background: #1e1f20;
             border-right: 1px solid #2d2f31;
             display: flex;
@@ -936,8 +1095,6 @@ HTML_INTERFACE = """<!DOCTYPE html>
             padding: 14px 12px;
             gap: 10px;
             flex-shrink: 0;
-            min-height: 0;
-            overflow-y: auto;
         }
         .rail-top {
             display: flex;
@@ -985,13 +1142,11 @@ HTML_INTERFACE = """<!DOCTYPE html>
             padding: 0 4px;
         }
         .history-list {
-            flex: 1;
-            min-height: 90px;
-            overflow-y: auto;
             display: flex;
             flex-direction: column;
             gap: 5px;
-            max-height: 240px;
+            max-height: 220px;
+            overflow-y: auto;
         }
         .history-item {
             background: transparent;
@@ -1033,7 +1188,6 @@ HTML_INTERFACE = """<!DOCTYPE html>
             display: flex;
             flex-direction: column;
             gap: 7px;
-            flex-shrink: 0;
         }
         .sms-box input, .sms-box textarea {
             width: 100%;
@@ -1083,10 +1237,9 @@ HTML_INTERFACE = """<!DOCTYPE html>
             flex: 1;
             display: flex;
             flex-direction: column;
+            justify-content: space-between;
             min-width: 0;
-            min-height: 0;
             background: #131314;
-            overflow: hidden;
         }
         .top-bar {
             display: flex;
@@ -1096,7 +1249,6 @@ HTML_INTERFACE = """<!DOCTYPE html>
             gap: 8px;
             padding: 10px 18px;
             border-bottom: 1px solid #222426;
-            flex-shrink: 0;
         }
         .status-pills {
             display: flex;
@@ -1113,26 +1265,32 @@ HTML_INTERFACE = """<!DOCTYPE html>
             font-size: 11px;
             font-weight: 600;
         }
+        .thinking-pill {
+            cursor: pointer;
+            border-color: #4c8df6;
+            color: #a8c7fa;
+        }
+        .thinking-pill.active {
+            background: #1b2f4b;
+            color: #d3e3fd;
+            border-color: #7cacf8;
+        }
         .chat-stream-wrap {
             flex: 1;
-            min-height: 0;
             display: flex;
             flex-direction: column;
             align-items: center;
-            padding: 16px 16px 10px;
-            overflow: hidden;
+            padding: 16px;
+            overflow-y: auto;
         }
         #log {
             width: 100%;
             max-width: 820px;
-            flex: 1;
-            min-height: 0;
-            height: 100%;
+            min-height: 220px;
             display: flex;
             flex-direction: column;
             gap: 12px;
-            overflow-y: auto;
-            padding-bottom: 12px;
+            padding-bottom: 16px;
         }
         .log-msg {
             padding: 11px 15px;
@@ -1140,7 +1298,7 @@ HTML_INTERFACE = """<!DOCTYPE html>
             line-height: 1.5;
             font-size: 14px;
             word-break: break-word;
-            flex-shrink: 0;
+            display: block;
         }
         .user-msg {
             background: #282a2c;
@@ -1161,11 +1319,10 @@ HTML_INTERFACE = """<!DOCTYPE html>
             display: flex;
             flex-direction: column;
             align-items: center;
-            padding: 8px 16px 14px;
+            padding: 10px 16px 14px;
             gap: 8px;
             border-top: 1px solid #222426;
             background: #131314;
-            flex-shrink: 0;
         }
         .prompt-box {
             width: 100%;
@@ -1207,7 +1364,7 @@ HTML_INTERFACE = """<!DOCTYPE html>
         .tool-row button:hover { background: #282a2c; }
         #mic-btn.listening { background: #7f1d1d; border-color: #ef4444; color: #fecaca; }
         .right-drawer {
-            width: 340px;
+            width: 320px;
             background: #1e1f20;
             border-left: 1px solid #2d2f31;
             padding: 14px;
@@ -1216,7 +1373,6 @@ HTML_INTERFACE = """<!DOCTYPE html>
             gap: 10px;
             overflow-y: auto;
             flex-shrink: 0;
-            min-height: 0;
         }
         .drawer-card {
             background: #131314;
@@ -1245,7 +1401,7 @@ HTML_INTERFACE = """<!DOCTYPE html>
             font-size: 12px;
         }
         .media-preview {
-            min-height: 165px;
+            min-height: 150px;
             background: #0b0c0d;
             border: 1px dashed #3c4043;
             border-radius: 12px;
@@ -1310,20 +1466,9 @@ HTML_INTERFACE = """<!DOCTYPE html>
             font-size: 13px;
         }
         .guard-actions { display: flex; flex-wrap: wrap; gap: 6px; }
-        body.aero-phone-mode .gemini-shell { flex-direction: column; height: auto; min-height: 100dvh; overflow: visible; }
-        body.aero-phone-mode .left-rail,
-        body.aero-phone-mode .right-drawer { width: 100%; border: none; border-top: 1px solid #2d2f31; flex-shrink: 1; overflow: visible; }
-        body.aero-phone-mode .left-rail { order: 3; max-height: none; }
-        body.aero-phone-mode .center-stage { order: 1; overflow: visible; }
-        body.aero-phone-mode .right-drawer { order: 2; }
-        body.aero-phone-mode #log { max-height: 44vh; min-height: 200px; }
-        body.aero-phone-mode .tool-row { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-        body.aero-phone-mode .tool-row button { min-height: 42px; }
         @media (max-width: 960px) {
-            .gemini-shell { flex-direction: column; height: auto; min-height: 100vh; overflow: visible; }
-            .left-rail, .right-drawer { width: 100%; border-left: none; border-right: none; border-top: 1px solid #2d2f31; overflow: visible; }
-            .center-stage { overflow: visible; }
-            #log { min-height: 240px; max-height: 55vh; }
+            .gemini-shell { flex-direction: column; }
+            .left-rail, .right-drawer { width: 100%; border-left: none; border-right: none; border-top: 1px solid #2d2f31; }
             .tool-row { grid-template-columns: repeat(2, minmax(0, 1fr)); }
         }
     </style>
@@ -1353,13 +1498,14 @@ HTML_INTERFACE = """<!DOCTYPE html>
                 <input type="text" id="smsPhoneInput" placeholder="Phone number (e.g. 017xxxxxxxx)">
                 <textarea id="smsMessageInput" placeholder="Write SMS text to send..."></textarea>
                 <button type="button" class="btn-accent" onclick="sendDirectSMS()">Send SMS</button>
-                <div id="smsStatusText" style="font-size:11px; color:#9aa0a6;">Gateway: SMS_API_URL / SMS_API_KEY</div>
+                <div id="smsStatusText" style="font-size:11px; color:#9aa0a6;">Gateway: Ready</div>
             </div>
         </aside>
 
         <main class="center-stage">
             <header class="top-bar">
                 <div class="status-pills">
+                    <button type="button" class="pill thinking-pill active" id="thinking-toggle-btn" onclick="toggleHighThinking()">🧠 Thinking: HIGH</button>
                     <span class="pill" id="date-box">-- --- ----</span>
                     <span class="pill" id="time-box">--:--:--</span>
                     <span class="pill">28°C (Rangpur)</span>
@@ -1374,7 +1520,7 @@ HTML_INTERFACE = """<!DOCTYPE html>
                 <form class="prompt-box" id="chat-form" onsubmit="event.preventDefault(); sendCommand();">
                     <input type="file" id="mediaFileInput" accept="image/*,video/*" style="display:none;" onchange="uploadMediaFile(this)">
                     <button type="button" class="btn-ghost" onclick="document.getElementById('mediaFileInput').click()">📎 Media</button>
-                    <input type="text" id="cmd" placeholder="Ask AeRo anything, request Study PDF, or command laptop..." autocomplete="off">
+                    <input type="text" id="cmd" placeholder="Ask AeRo anything, request Study PDF, or say your voice code..." autocomplete="off">
                     <button type="submit" id="send-btn" class="btn-accent">Send</button>
                 </form>
 
@@ -1421,7 +1567,7 @@ HTML_INTERFACE = """<!DOCTYPE html>
                 <button type="button" class="btn-ghost" onclick="verifyVoicePassphrase()">🗣️ Check Voice</button>
             </div>
 
-            <input type="text" id="guardVoiceInput" placeholder="Voice passphrase (default: aero unlock)">
+            <input type="text" id="guardVoiceInput" placeholder="Say or type your voice code...">
 
             <div class="guard-actions">
                 <button type="button" class="btn-accent" onclick="requestLaptopOTP()">🔑 Send OTP</button>
@@ -1444,15 +1590,19 @@ HTML_INTERFACE = """<!DOCTYPE html>
             }[ch]));
         }
 
-        const isPhoneClient = /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent) || window.innerWidth <= 768;
-        if (isPhoneClient) {
-            document.body.classList.add("aero-phone-mode");
-            document.getElementById("mode-badge").innerText = "MODE: PHONE";
-            document.getElementById("mode-subtitle").innerText = "PHONE GEMINI EDITION";
-        } else {
-            document.getElementById("mode-badge").innerText = "MODE: DESKTOP";
-            document.getElementById("mode-subtitle").innerText = "PC & CLOUD WORKSPACE";
+        let highThinkingEnabled = true;
+        function toggleHighThinking() {
+            highThinkingEnabled = !highThinkingEnabled;
+            const btn = document.getElementById("thinking-toggle-btn");
+            if (btn) {
+                btn.innerText = highThinkingEnabled ? "🧠 Thinking: HIGH" : "⚡ Thinking: NORMAL";
+                btn.classList.toggle("active", highThinkingEnabled);
+            }
         }
+
+        const isPhoneClient = /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent) || window.innerWidth <= 768;
+        document.getElementById("mode-badge").innerText = isPhoneClient ? "MODE: PHONE" : "MODE: DESKTOP";
+        document.getElementById("mode-subtitle").innerText = isPhoneClient ? "PHONE GEMINI EDITION" : "PC & CLOUD WORKSPACE";
 
         let currentDeviceId = localStorage.getItem("aero_device_id");
         if (!currentDeviceId) {
@@ -1462,17 +1612,18 @@ HTML_INTERFACE = """<!DOCTYPE html>
 
         function updateDateTime() {
             const now = new Date();
-            document.getElementById("date-box").innerText = now.toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' }).toUpperCase();
-            document.getElementById("time-box").innerText = now.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false });
+            const dEl = document.getElementById("date-box");
+            const tEl = document.getElementById("time-box");
+            if (dEl) dEl.innerText = now.toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' }).toUpperCase();
+            if (tEl) tEl.innerText = now.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false });
         }
-        setInterval(updateDateTime, isPhoneClient ? 5000 : 1000);
+        setInterval(updateDateTime, 1000);
         updateDateTime();
 
         const SESSIONS_STORAGE_KEY = "aero_gemini_sessions_v1";
         let chatSessions = [];
         let activeSessionId = "";
         let lastUploadedMediaFile = "";
-        let isSendingCommand = false;
 
         function createDefaultSession(title = "AeRo Chat Thread") {
             return {
@@ -1482,7 +1633,7 @@ HTML_INTERFACE = """<!DOCTYPE html>
                 messages: [
                     {
                         role: "ai",
-                        text: "Welcome back, Omar sir. Gemini-style single-thread AeRo workspace is online until you click '+ New chat'."
+                        text: "স্বাগতম ওমর! AeRo workspace (High Thinking + Voice Recognition) প্রস্তুত।"
                     }
                 ]
             };
@@ -1528,6 +1679,18 @@ HTML_INTERFACE = """<!DOCTYPE html>
             return sess;
         }
 
+        function renderActiveThread() {
+            const sess = getActiveSession();
+            const log = document.getElementById("log");
+            if (!log) return;
+            log.innerHTML = sess.messages.map(m => {
+                const cls = m.role === "user" ? "log-msg user-msg" : "log-msg ai-msg";
+                const styleAttr = m.color ? ` style="color:${escapeHtml(m.color)};"` : "";
+                return `<div class="${cls}"${styleAttr}>${escapeHtml(m.text)}</div>`;
+            }).join("");
+            log.scrollTop = log.scrollHeight;
+        }
+
         function appendMessageToThread(role, text, color = "") {
             const sess = getActiveSession();
             sess.messages.push({ role: role, text: String(text ?? ""), color: color });
@@ -1540,19 +1703,9 @@ HTML_INTERFACE = """<!DOCTYPE html>
             renderSessionsList();
         }
 
-        function renderActiveThread() {
-            const sess = getActiveSession();
-            const log = document.getElementById("log");
-            log.innerHTML = sess.messages.map(m => {
-                const cls = m.role === "user" ? "log-msg user-msg" : "log-msg ai-msg";
-                const styleAttr = m.color ? ` style="color:${escapeHtml(m.color)};"` : "";
-                return `<div class="${cls}"${styleAttr}>${escapeHtml(m.text)}</div>`;
-            }).join("");
-            log.scrollTop = log.scrollHeight;
-        }
-
         function renderSessionsList() {
             const listEl = document.getElementById("history-list");
+            if (!listEl) return;
             if (!chatSessions.length) {
                 listEl.innerHTML = `<div style="font-size:12px; color:#9aa0a6; padding:6px;">No saved chats</div>`;
                 return;
@@ -1631,9 +1784,7 @@ HTML_INTERFACE = """<!DOCTYPE html>
         let guardStream = null;
 
         function openLaptopGuard(pendingCmd = "") {
-            if (pendingCmd) {
-                guardState.pendingCommand = pendingCmd;
-            }
+            if (pendingCmd) guardState.pendingCommand = pendingCmd;
             document.getElementById("laptopGuardModal").classList.add("open");
             document.getElementById("guardStatusText").innerText = "Status: Complete Front Cam + Voice + OTP";
         }
@@ -1661,10 +1812,7 @@ HTML_INTERFACE = """<!DOCTYPE html>
             }
             try {
                 stopFrontCam();
-                guardStream = await navigator.mediaDevices.getUserMedia({
-                    video: { facingMode: "user" },
-                    audio: false
-                });
+                guardStream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: "user" }, audio: false });
                 video.srcObject = guardStream;
                 document.getElementById("guardStatusText").innerText = "Front camera active. Click Capture Face.";
             } catch (err) {
@@ -1706,7 +1854,7 @@ HTML_INTERFACE = """<!DOCTYPE html>
                 .then(r => r.json())
                 .then(d => {
                     guardState.voiceVerified = Boolean(d.verified);
-                    document.getElementById("guardStatusText").innerText = d.message || (d.verified ? "Voice verified." : "Voice check failed.");
+                    document.getElementById("guardStatusText").innerText = d.message || "Voice checked.";
                 });
                 return;
             }
@@ -1854,18 +2002,10 @@ HTML_INTERFACE = """<!DOCTYPE html>
                 alert("Geolocation not supported.");
                 return;
             }
-            if (isPhoneClient) {
-                navigator.geolocation.getCurrentPosition(
-                    sendOptInLocation,
-                    () => appendMessageToThread("ai", "> [GPS]: Location permission required or denied by user.", "#f28b82"),
-                    { enableHighAccuracy: false, maximumAge: 15000, timeout: 10000 }
-                );
-                return;
-            }
-            navigator.geolocation.watchPosition(
+            navigator.geolocation.getCurrentPosition(
                 sendOptInLocation,
                 () => appendMessageToThread("ai", "> [GPS]: Location permission required or denied by user.", "#f28b82"),
-                { enableHighAccuracy: true, maximumAge: 5000, timeout: 10000 }
+                { enableHighAccuracy: false, maximumAge: 15000, timeout: 10000 }
             );
         }
 
@@ -1887,16 +2027,12 @@ HTML_INTERFACE = """<!DOCTYPE html>
                 })
                 .catch(() => {});
         }
-        if (!isPhoneClient) {
-            setInterval(refreshDevices, 5000);
-        }
         refreshDevices();
 
         async function uploadMediaFile(input) {
             const file = input.files && input.files[0];
             if (!file) return;
             const preview = document.getElementById("media-output");
-
             const formData = new FormData();
             formData.append("file", file);
 
@@ -1912,7 +2048,7 @@ HTML_INTERFACE = """<!DOCTYPE html>
                         appendMessageToThread("ai", "> Video uploaded: " + file.name);
                     } else {
                         preview.innerHTML = `<img src="${data.url}" style="width:100%; height:100%; object-fit:cover; border-radius:8px;">`;
-                        appendMessageToThread("ai", "> Image uploaded: " + file.name + "\nClick 'Check Social Presence' or ask to check social accounts.");
+                        appendMessageToThread("ai", "> Image uploaded: " + file.name);
                     }
                 } else {
                     appendMessageToThread("ai", "> Upload failed: " + data.message, "#f28b82");
@@ -1937,90 +2073,53 @@ HTML_INTERFACE = """<!DOCTYPE html>
                     body: JSON.stringify({ filename: lastUploadedMediaFile, hint: extraHint })
                 });
                 const data = await res.json();
-                appendMessageToThread("ai", "> " + (data.report || data.message || "No report."), data.status === "success" ? "" : "#f28b82");
+                appendMessageToThread("ai", "> " + (data.report || data.message || "No report."));
             } catch (err) {
                 appendMessageToThread("ai", "> Social presence check error: " + err, "#f28b82");
             }
         }
 
         async function sendCommand() {
-            if (isSendingCommand) return;
             const cmdInput = document.getElementById("cmd");
             const sendBtn = document.getElementById("send-btn");
+            if (!cmdInput) return;
             const text = cmdInput.value.trim();
             if (!text) return;
 
-            isSendingCommand = true;
-            if (sendBtn) sendBtn.disabled = true;
+            if (sendBtn) {
+                sendBtn.disabled = true;
+                sendBtn.innerText = "...";
+            }
             cmdInput.value = "";
             appendMessageToThread("user", ">> " + text);
 
-            const safetyUnlock = setTimeout(() => {
-                isSendingCommand = false;
-                if (sendBtn) sendBtn.disabled = false;
-            }, 15000);
-
-            const wantsSocialFromPic = lastUploadedMediaFile && /(social|facebook|insta|instagram|tiktok|linkedin|account|profile|pic|photo|ছবি|অ্যাকাউন্ট)/i.test(text);
-            if (wantsSocialFromPic) {
-                try {
-                    const res = await fetch("/check_media_social", {
-                        method: "POST",
-                        headers: { "Content-Type": "application/json" },
-                        body: JSON.stringify({ filename: lastUploadedMediaFile, hint: text })
-                    });
-                    const data = await res.json();
-                    appendMessageToThread("ai", "> " + (data.report || data.message || "Checked."));
-                } catch (err) {
-                    appendMessageToThread("ai", "> Social check error: " + err, "#f28b82");
-                } finally {
-                    clearTimeout(safetyUnlock);
-                    isSendingCommand = false;
-                    if (sendBtn) sendBtn.disabled = false;
-                }
-                return;
-            }
-
             const controller = new AbortController();
-            const timeoutId = setTimeout(() => controller.abort(), 14000);
+            const timer = setTimeout(() => controller.abort(), 185000);
 
             try {
-                const remoteIntent = /\b(open youtube|open google|open whatsapp|open instagram|open facebook|open spotify|open telegram|open github|open netflix|open linkedin|volume up|volume down|screenshot)\b|khulo|kholo|barhao|komao|screenshot nao/i.test(text);
-                let remoteToken = localStorage.getItem("aero_remote_token") || "";
-                if (remoteIntent && !remoteToken) {
-                    remoteToken = prompt("Enter your paired Aero remote-control token (configured as AERO_REMOTE_TOKEN on Cloud and your PC):") || "";
-                    if (remoteToken) localStorage.setItem("aero_remote_token", remoteToken);
-                }
                 const res = await fetch("/ask", {
                     method: "POST",
-                    headers: { "Content-Type": "application/json", ...(remoteToken ? { "X-Aero-Token": remoteToken } : {}) },
-                    body: JSON.stringify({ query: text, client_mode: isPhoneClient ? "phone" : "desktop" }),
+                    headers: { "Content-Type": "application/json" },
+                    body: JSON.stringify({
+                        query: text,
+                        client_mode: isPhoneClient ? "phone" : "desktop",
+                        high_thinking: highThinkingEnabled
+                    }),
                     signal: controller.signal
                 });
-                const rawText = await res.text();
-                let data = {};
-                try {
-                    data = JSON.parse(rawText);
-                } catch (_) {
-                    appendMessageToThread("ai", `Server HTTP ${res.status}: ` + rawText.slice(0, 140), "#f28b82");
-                    return;
-                }
-                if (res.status === 423 || data.status === "otp_required") {
-                    appendMessageToThread("ai", "> AeRo Security: " + (data.reply || "Complete Front Cam + Voice + OTP to control laptop."), "#f6ad55");
-                    openLaptopGuard(text);
-                    return;
-                }
+                const data = await res.json();
                 appendMessageToThread("ai", "> AeRo: " + (data.reply || data.message || "No response."));
             } catch (err) {
-                if (err && err.name === "AbortError") {
-                    appendMessageToThread("ai", "> AeRo Timeout: সার্ভার রেসপন্স করতে দেরি করছে।", "#f28b82");
-                } else {
-                    appendMessageToThread("ai", "> Server/Network Error: (" + err + ")", "#f28b82");
-                }
+                const reason = (err && err.name === "AbortError")
+                    ? "সার্ভার/মডেল উত্তর দিতে অনেক সময় নিয়েছে।"
+                    : ("রিকোয়েস্ট এরর: " + (err && err.message ? err.message : err));
+                appendMessageToThread("ai", "> AeRo: " + reason + " চ্যাট লক হয়নি—আবার লিখতে পারো।", "#f6ad55");
             } finally {
-                clearTimeout(timeoutId);
-                clearTimeout(safetyUnlock);
-                isSendingCommand = false;
-                if (sendBtn) sendBtn.disabled = false;
+                clearTimeout(timer);
+                if (sendBtn) {
+                    sendBtn.disabled = false;
+                    sendBtn.innerText = "Send";
+                }
                 cmdInput.focus();
             }
         }
@@ -2029,16 +2128,13 @@ HTML_INTERFACE = """<!DOCTYPE html>
             const target = document.getElementById("targetInput").value.trim();
             if (!target) return;
             appendMessageToThread("user", ">> OSINT Lookup: " + target);
-
             fetch('/osint', {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({ target: target })
             })
             .then(r => r.json())
-            .then(d => {
-                appendMessageToThread("ai", "> " + d.result);
-            });
+            .then(d => appendMessageToThread("ai", "> " + d.result));
         }
 
         function fetchLocation() {
@@ -2046,32 +2142,23 @@ HTML_INTERFACE = """<!DOCTYPE html>
                 alert("Geolocation not supported by this browser.");
                 return;
             }
-            appendMessageToThread("ai", "> Requesting 3D Satellite GPS lock (User Permission Required)...");
-            const onCoords = p => {
-                let lat = p.coords.latitude;
-                let lon = p.coords.longitude;
-                sendOptInLocation(p);
-
-                fetch('/track_live_village', {
-                    method: 'POST',
-                    headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({ lat: lat, lon: lon })
-                })
-                .then(r => r.json())
-                .then(d => {
-                    if (d.status === "success") {
-                        appendMessageToThread("ai", "> " + d.report);
-                    }
-                });
-            };
-            const onErr = () => {
-                appendMessageToThread("ai", "> [GPS ERROR]: Please allow location access in browser!", "#f28b82");
-            };
-            if (isPhoneClient) {
-                navigator.geolocation.getCurrentPosition(onCoords, onErr, { enableHighAccuracy: false, maximumAge: 15000, timeout: 10000 });
-            } else {
-                navigator.geolocation.watchPosition(onCoords, onErr, { enableHighAccuracy: true, maximumAge: 5000 });
-            }
+            appendMessageToThread("ai", "> Requesting 3D Satellite GPS lock...");
+            navigator.geolocation.getCurrentPosition(
+                p => {
+                    sendOptInLocation(p);
+                    fetch('/track_live_village', {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify({ lat: p.coords.latitude, lon: p.coords.longitude })
+                    })
+                    .then(r => r.json())
+                    .then(d => {
+                        if (d.status === "success") appendMessageToThread("ai", "> " + d.report);
+                    });
+                },
+                () => appendMessageToThread("ai", "> [GPS ERROR]: Please allow location access in browser!", "#f28b82"),
+                { enableHighAccuracy: false, maximumAge: 15000, timeout: 10000 }
+            );
         }
 
         function fetchTrafficCam() {
@@ -2090,53 +2177,44 @@ HTML_INTERFACE = """<!DOCTYPE html>
         function toggleVoice() {
             const SpeechRec = window.SpeechRecognition || window.webkitSpeechRecognition;
             const micBtn = document.getElementById("mic-btn");
-
             if (!SpeechRec) {
-                appendMessageToThread("ai", "> [MIC]: এই ব্রাউজারে Web Speech API সাপোর্ট নেই। Chrome ব্যবহার করো।", "#f28b82");
+                appendMessageToThread("ai", "> [MIC]: এই ব্রাউজারে Web Speech API সাপোর্ট নেই।", "#f28b82");
                 return;
             }
-
             if (isListening && aeroRecognition) {
                 aeroRecognition.stop();
                 return;
             }
-
             aeroRecognition = new SpeechRec();
             aeroRecognition.lang = "bn-BD";
             aeroRecognition.interimResults = false;
             aeroRecognition.maxAlternatives = 1;
-
-            aeroRecognition.onstart = function () {
+            aeroRecognition.onstart = () => {
                 isListening = true;
                 micBtn.classList.add("listening");
                 micBtn.textContent = "🛑 Listening...";
             };
-
-            aeroRecognition.onresult = function (event) {
+            aeroRecognition.onresult = event => {
                 const transcript = (event.results[0] && event.results[0][0] && event.results[0][0].transcript) || "";
                 if (transcript.trim()) {
                     document.getElementById("cmd").value = transcript.trim();
                     sendCommand();
                 }
             };
-
-            aeroRecognition.onerror = function (event) {
-                appendMessageToThread("ai", "> [MIC ERROR]: " + event.error + " (Browser-এ Mic permission Allow করো)", "#f28b82");
+            aeroRecognition.onerror = event => {
+                appendMessageToThread("ai", "> [MIC ERROR]: " + event.error, "#f28b82");
             };
-
-            aeroRecognition.onend = function () {
+            aeroRecognition.onend = () => {
                 isListening = false;
                 micBtn.classList.remove("listening");
                 micBtn.textContent = "🎙️ Speak";
             };
-
             try {
                 aeroRecognition.start();
             } catch (err) {
                 isListening = false;
                 micBtn.classList.remove("listening");
                 micBtn.textContent = "🎙️ Speak";
-                appendMessageToThread("ai", "> [MIC ERROR]: " + err, "#f28b82");
             }
         }
     </script>
@@ -2155,11 +2233,13 @@ PC_BRIDGE_ACTIONS = {
     "open linkedin": "open linkedin", "volume up": "volume up", "volume down": "volume down", "screenshot": "screenshot",
 }
 
+
 def _bridge_auth_ok():
     if not PC_BRIDGE_TOKEN:
         return False
     supplied = request.headers.get("X-Aero-Token", "")
     return bool(supplied) and secrets.compare_digest(supplied, PC_BRIDGE_TOKEN)
+
 
 def _classify_remote_pc_action(query):
     q = re.sub(r"\s+", " ", (query or "").strip().lower())
@@ -2373,7 +2453,6 @@ if REMOTE_ACCESS_AVAILABLE:
             return jsonify({"status": "success", "message": f"SMS পাঠানো হয়েছে ({info})."})
         return jsonify({"status": "error", "message": f"SMS পাঠানো যায়নি: {info}"}), 400
 
-
     @app.route("/auth/status", methods=["GET"])
     def auth_status_route():
         with OTP_LOCK:
@@ -2381,7 +2460,6 @@ if REMOTE_ACCESS_AVAILABLE:
             face_ok = bool(ACTIVE_OTP_STATE.get("face_captured"))
             voice_ok = bool(ACTIVE_OTP_STATE.get("voice_verified"))
         return jsonify({"status": "success", "unlocked": unlocked, "face_captured": face_ok, "voice_verified": voice_ok})
-
 
     @app.route("/auth/verify_voice", methods=["POST"])
     def auth_verify_voice_route():
@@ -2391,9 +2469,8 @@ if REMOTE_ACCESS_AVAILABLE:
         with OTP_LOCK:
             ACTIVE_OTP_STATE["voice_verified"] = ok
         if ok:
-            return jsonify({"status": "success", "verified": True, "message": "ভয়েস যাচাই সফল। এখন OTP পাঠাও।"})
+            return jsonify({"status": "success", "verified": True, "message": "ভয়েস যাচাই সফল—ওমর শনাক্ত হয়েছে। এখন OTP পাঠাও।"})
         return jsonify({"status": "error", "verified": False, "message": "ভয়েস ফ্রেজ মেলেনি। আবার চেষ্টা করো।"}), 401
-
 
     @app.route("/auth/request_otp", methods=["POST"])
     def auth_request_otp_route():
@@ -2416,7 +2493,6 @@ if REMOTE_ACCESS_AVAILABLE:
             resp_payload["demo_otp"] = otp_code
         return jsonify(resp_payload)
 
-
     @app.route("/auth/verify_otp", methods=["POST"])
     def auth_verify_otp_route():
         data = request.get_json(silent=True) or {}
@@ -2425,7 +2501,6 @@ if REMOTE_ACCESS_AVAILABLE:
         if ok:
             return jsonify({"status": "success", "unlocked": True, "message": msg})
         return jsonify({"status": "error", "unlocked": False, "message": msg}), 401
-
 
     @app.route("/check_circulars", methods=["GET", "POST"])
     def check_circulars_route():
@@ -2446,6 +2521,7 @@ if REMOTE_ACCESS_AVAILABLE:
                 data = request.form.to_dict() if request.form else {}
             query = str(data.get("query", "") or "").strip()
             client_mode = str(data.get("client_mode", "auto") or "auto").strip().lower()
+            high_thinking = bool(data.get("high_thinking", HIGH_THINKING_DEFAULT))
             if client_mode not in {"phone", "desktop", "auto"}:
                 client_mode = "auto"
             if not query:
@@ -2490,7 +2566,7 @@ if REMOTE_ACCESS_AVAILABLE:
                 if handled:
                     reply = action_reply or "Command executed successfully, sir."
                 else:
-                    reply = ask_ai_brain(cleaned, client_mode=client_mode)
+                    reply = ask_ai_brain(cleaned, client_mode=client_mode, high_thinking=high_thinking)
                 try:
                     speak(reply)
                 except Exception:
