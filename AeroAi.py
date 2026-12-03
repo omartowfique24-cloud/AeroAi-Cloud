@@ -77,19 +77,19 @@ DEFAULT_GEMINI_API_KEY = ""
 GEMINI_API_KEY = os.environ.get("GEMINI_API_KEY", "").strip() or DEFAULT_GEMINI_API_KEY
 GEMINI_MODEL_NAME = "gemini-2.5-flash"
 
-HIGH_THINKING_DEFAULT = True  # High Thinking ডিফল্টভাবে চালু থাকবে
-VOICE_PASSPHRASE = os.environ.get("AERO_VOICE_PASSPHRASE", "omar aero").strip().lower()  # এখানে তোমার ভয়েস কোড দাও
+HIGH_THINKING_DEFAULT = True
+VOICE_PASSPHRASE = os.environ.get("AERO_VOICE_PASSPHRASE", "omar aero").strip().lower()
 
-DEFAULT_SMS_API_URL = "https://your-sms-gateway-url/api/send"  # এখানে তোমার SMS URL দাও
-DEFAULT_SMS_API_KEY = "YOUR_SMS_API_KEY"                       # এখানে তোমার SMS API Key দাও
+DEFAULT_SMS_API_URL = "https://your-sms-gateway-url/api/send"
+DEFAULT_SMS_API_KEY = "YOUR_SMS_API_KEY"
 
 SECURITY_STATE = {
     "is_authenticated": True,
     "waiting_for_pin": False,
     "secret_pin": os.environ.get("AERO_PIN", ""),
-    "user_phone": os.environ.get("AERO_ALERT_PHONE", "017xxxxxxxx").strip(),         # তোমার ফোন নম্বর
-    "user_email": os.environ.get("AERO_ALERT_EMAIL", "Yourname@gmail.com").strip(),  # তোমার Gmail
-    "gmail_app_password": os.environ.get("GMAIL_APP_PASSWORD", "").strip(),          # ১৬ অক্ষরের Google App Password
+    "user_phone": os.environ.get("AERO_ALERT_PHONE", "017xxxxxxxx").strip(),
+    "user_email": os.environ.get("AERO_ALERT_EMAIL", "yourname@gmail.com").strip(),
+    "gmail_app_password": os.environ.get("GMAIL_APP_PASSWORD", "").strip(),
 }
 # ==============================================================================
 
@@ -182,7 +182,7 @@ def _is_laptop_control_unlocked():
 
 LAST_KNOWN_VILLAGE = {"name": None}
 CONNECTED_DEVICES = {}
-LATEST_DEVICE_COORDS = {"lat": 23.8103, "lon": 90.4125, "label": "Default"}
+LATEST_DEVICE_COORDS = {"lat": 25.4126, "lon": 89.2695, "label": "Rangpur / Pirganj"}
 
 MALICIOUS_DOMAINS = [
     "free-gift", "win-prize", "hack", "phishing", "malware", "virus",
@@ -193,9 +193,9 @@ MALICIOUS_DOMAINS = [
 DANGEROUS_FILE_EXTS = (".exe", ".bat", ".cmd", ".vbs", ".ps1", ".scr", ".msi", ".apk", ".reg")
 
 PUBLIC_CAMERA_LOCATIONS = [
-    {"area": "Dhaka - Shahbagh / Farmgate / Mohakhali", "type": "Public Traffic & City Cam", "stream_url": "https://www.youtube.com/embed/live_stream?channel=UCupvZG-5ko_eiXAupbDfxWw"},
-    {"area": "Rangpur - Station Road / Jahaj Company Mor", "type": "Public Road & City Monitor", "stream_url": "https://www.youtube.com/embed/live_stream?channel=UCupvZG-5ko_eiXAupbDfxWw"},
-    {"area": "Chattogram - Agrabad / GEC Circle", "type": "Public Traffic & Highway Cam", "stream_url": "https://www.youtube.com/embed/live_stream?channel=UCupvZG-5ko_eiXAupbDfxWw"},
+    {"area": "Dhaka - Shahbagh / Farmgate / Mohakhali", "type": "Public Traffic & City Cam", "stream_url": ""},
+    {"area": "Rangpur - Station Road / Jahaj Company Mor", "type": "Public Road & City Monitor", "stream_url": ""},
+    {"area": "Chattogram - Agrabad / GEC Circle", "type": "Public Traffic & Highway Cam", "stream_url": ""},
 ]
 
 
@@ -493,7 +493,7 @@ def _resolve_ollama_model(host):
 def _ask_gemini_fast(prompt, system_prompt, high_thinking=HIGH_THINKING_DEFAULT):
     api_key = os.environ.get("GEMINI_API_KEY", "").strip() or GEMINI_API_KEY
     if not api_key:
-        return None, "বৈধ Gemini API Key (AIza...) সেট করা নেই।"
+        return None, "Gemini API Key সেট করা নেই।"
 
     effective_sys = system_prompt + (HIGH_THINKING_ADDON if high_thinking else "")
 
@@ -547,9 +547,9 @@ def _ask_gemini_fast(prompt, system_prompt, high_thinking=HIGH_THINKING_DEFAULT)
 
 
 def _ask_ollama(prompt, system_prompt="", high_thinking=HIGH_THINKING_DEFAULT):
-    if os.environ.get("RENDER") and not os.environ.get("OLLAMA_HOST"):
-        return None, "Render ক্লাউড এনভায়রনমেন্টে লোকাল Ollama নেই।"
     host = (os.environ.get("OLLAMA_HOST", "http://127.0.0.1:11434") or "http://127.0.0.1:11434").strip()
+    if os.environ.get("RENDER") and host in {"http://127.0.0.1:11434", "http://localhost:11434"}:
+        return None, "Render-এ লোকাল Ollama নেই (রিমোট OLLAMA_HOST বা PC Agent ব্যবহার করো)।"
     model = _resolve_ollama_model(host)
     base_persona = system_prompt or UNIVERSAL_LANGUAGE_SYSTEM_PROMPT
     persona = base_persona + (HIGH_THINKING_ADDON if high_thinking else "")
@@ -617,6 +617,19 @@ def _build_cloud_study_notes(topic, prompt, high_thinking=HIGH_THINKING_DEFAULT)
     return local_notes or f"Study notes on {topic}."
 
 
+def _is_device_or_pc_control_query(query):
+    q = re.sub(r"\s+", " ", str(query or "").strip().lower())
+    if not q:
+        return False
+    control_markers = [
+        "open ", "khulo", "kholo", "খোলো", "খুলো",
+        "close", "bondho", "বন্ধ",
+        "volume up", "volume down", "barhao", "komao", "sound barhao", "sound komao",
+        "screenshot", "call ", "dial ", "cut call", "end call", "disconnect call",
+    ]
+    return any(m in q for m in control_markers)
+
+
 def ask_ai_brain(prompt, system_prompt="", client_mode="auto", high_thinking=HIGH_THINKING_DEFAULT):
     try:
         if _check_voice_passphrase(prompt):
@@ -665,6 +678,13 @@ def ask_ai_brain(prompt, system_prompt="", client_mode="auto", high_thinking=HIG
 
         sys_instruction = system_prompt or UNIVERSAL_LANGUAGE_SYSTEM_PROMPT
 
+        # PC/Device কন্ট্রোল সংক্রান্ত অনুরোধে Ollama দিয়ে প্রসেস করার চেষ্টা
+        if _is_device_or_pc_control_query(prompt):
+            ollama_reply, _ = _ask_ollama(prompt, sys_instruction, high_thinking=high_thinking)
+            if ollama_reply:
+                return ollama_reply
+
+        # সাধারণ প্রশ্নোত্তর ও জানার বিষয়ে Gemini + Cloud অগ্রাধিকার পাবে
         if client_mode == "phone" or os.environ.get("RENDER"):
             gem_reply, gem_err = _ask_gemini_fast(prompt, sys_instruction, high_thinking=high_thinking)
             if gem_reply:
@@ -674,18 +694,18 @@ def ask_ai_brain(prompt, system_prompt="", client_mode="auto", high_thinking=HIG
                 return local_reply
             return f"Cloud ও Ollama উভয়টিতেই সমস্যা হয়েছে—Cloud: {gem_err or 'No reply'} | Ollama: {local_err or 'No reply'}"
 
-        local_reply, local_err = _ask_ollama(prompt, sys_instruction, high_thinking=high_thinking)
-        if local_reply:
-            return local_reply
-
         gem_reply, gem_err = _ask_gemini_fast(prompt, sys_instruction, high_thinking=high_thinking)
         if gem_reply:
             return gem_reply
 
+        local_reply, local_err = _ask_ollama(prompt, sys_instruction, high_thinking=high_thinking)
+        if local_reply:
+            return local_reply
+
         return (
-            f"Ollama ও Cloud/Gemini কোনোটি থেকেই উত্তর আসেনি।\n"
-            f"• Ollama: {local_err or 'সাড়া দেয়নি'} (ছোট মডেল যেমন `qwen2.5:3b` নামিয়ে দেখতে পারো)\n"
-            f"• Cloud/Gemini: {gem_err or 'API key বা নেটওয়ার্ক চেক করো'}"
+            f"Cloud/Gemini ও Ollama কোনোটি থেকেই উত্তর আসেনি।\n"
+            f"• Cloud/Gemini: {gem_err or 'API key বা নেটওয়ার্ক চেক করো'}\n"
+            f"• Ollama: {local_err or 'সাড়া দেয়নি'}"
         )
     except Exception as e:
         return f"AI Error: {e}"
@@ -779,11 +799,23 @@ WEBSITES_MAP = {
     "gmail": "https://mail.google.com",
 }
 
+SITE_ALIASES = {
+    "fb": "facebook",
+    "youtub": "youtube",
+    "yt": "youtube",
+    "insta": "instagram",
+    "wa": "whatsapp",
+    "linked": "linkedin",
+}
+
 
 def _resolve_website_url(target_name):
     cleaned = re.sub(r"^(https?://|www\.)", "", (target_name or "").strip().lower()).strip("/")
     if not cleaned:
         return None, None
+    if cleaned in SITE_ALIASES:
+        canonical = SITE_ALIASES[cleaned]
+        return canonical, WEBSITES_MAP[canonical]
     if cleaned in WEBSITES_MAP:
         return cleaned, WEBSITES_MAP[cleaned]
     close = difflib.get_close_matches(cleaned, WEBSITES_MAP.keys(), n=1, cutoff=0.78)
@@ -822,8 +854,8 @@ def control_laptop(query_text):
             subprocess.Popen("adb shell input keyevent KEYCODE_ENDCALL", shell=True)
             return True, "Call disconnected, sir."
 
-        if any(w in low_q for w in ["close", "bondho", "বন্ধ"]):
-            target_raw = re.sub(r"\b(close|bondho|বন্ধ|koro|kor|tab|window|website|site)\b", "", low_q).strip()
+        if any(re.search(rf"\b{w}\b", low_q) for w in ["close", "bondho", "বন্ধ"]):
+            target_raw = re.sub(r"\b(close|bondho|বন্ধ|koro|kor|tab|window|website|site|please|amar)\b", "", low_q).strip()
             if not target_raw or target_raw in {"this", "eta", "aita", "it"}:
                 pyautogui.hotkey("ctrl", "w")
                 speak("Closed current tab, sir.")
@@ -841,14 +873,9 @@ def control_laptop(query_text):
             speak("Window closed, sir.")
             return True, "Window closed, sir."
 
-        aliases = {"yt": "youtube", "youtub": "youtube", "fb": "facebook", "insta": "instagram", "wa": "whatsapp", "linked": "linkedin"}
-        for alias, target in aliases.items():
-            if re.search(rf"\b{alias}\b", low_q):
-                webbrowser.open(WEBSITES_MAP[target])
-                speak(f"Opening {target} for you, sir.")
-                return True, f"Opening {target} for you, sir."
-
-        if any(k in low_q for k in ["open ", "khulo", "kholo", "খোলো", "খুলো"]):
+        if any(k in low_q for k in ["open ", "khulo", "kholo", "খোলো", "খুলো"]) or any(
+            re.search(rf"\b{re.escape(a)}\b", low_q) for a in SITE_ALIASES
+        ):
             clean_target = re.sub(r"\b(open|khulo|kholo|খোলো|খুলো|website|site|please|amar)\b", "", low_q).strip()
             site_key, site_url = _resolve_website_url(clean_target)
             if site_url:
@@ -1314,6 +1341,11 @@ HTML_INTERFACE = """<!DOCTYPE html>
             max-width: 92%;
             white-space: pre-line;
         }
+        .ai-msg a, .user-msg a {
+            color: #8ab4f8;
+            text-decoration: underline;
+            word-break: break-all;
+        }
         .composer-wrap {
             width: 100%;
             display: flex;
@@ -1364,7 +1396,7 @@ HTML_INTERFACE = """<!DOCTYPE html>
         .tool-row button:hover { background: #282a2c; }
         #mic-btn.listening { background: #7f1d1d; border-color: #ef4444; color: #fecaca; }
         .right-drawer {
-            width: 320px;
+            width: 340px;
             background: #1e1f20;
             border-left: 1px solid #2d2f31;
             padding: 14px;
@@ -1388,6 +1420,10 @@ HTML_INTERFACE = """<!DOCTYPE html>
             font-weight: 700;
             color: #a8c7fa;
             letter-spacing: 0.4px;
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: 6px;
         }
         .osint-row { display: flex; gap: 6px; }
         .osint-row input {
@@ -1401,7 +1437,8 @@ HTML_INTERFACE = """<!DOCTYPE html>
             font-size: 12px;
         }
         .media-preview {
-            min-height: 150px;
+            min-height: 165px;
+            height: 165px;
             background: #0b0c0d;
             border: 1px dashed #3c4043;
             border-radius: 12px;
@@ -1414,6 +1451,11 @@ HTML_INTERFACE = """<!DOCTYPE html>
             font-size: 12px;
             padding: 6px;
             overflow: hidden;
+            transition: height 0.25s ease, min-height 0.25s ease;
+        }
+        .media-preview.map-expanded {
+            min-height: 440px;
+            height: 440px;
         }
         .devices-box {
             background: #0b0c0d;
@@ -1520,13 +1562,13 @@ HTML_INTERFACE = """<!DOCTYPE html>
                 <form class="prompt-box" id="chat-form" onsubmit="event.preventDefault(); sendCommand();">
                     <input type="file" id="mediaFileInput" accept="image/*,video/*" style="display:none;" onchange="uploadMediaFile(this)">
                     <button type="button" class="btn-ghost" onclick="document.getElementById('mediaFileInput').click()">📎 Media</button>
-                    <input type="text" id="cmd" placeholder="Ask AeRo anything, request Study PDF, or say your voice code..." autocomplete="off">
+                    <input type="text" id="cmd" placeholder="Ask anything, say 'fb open'/'fb close', or ask for 3D map..." autocomplete="off">
                     <button type="submit" id="send-btn" class="btn-accent">Send</button>
                 </form>
 
                 <div class="tool-row">
                     <button type="button" id="mic-btn" onclick="toggleVoice()">🎙️ Speak</button>
-                    <button type="button" onclick="fetchTrafficCam()">📷 Live Traffic</button>
+                    <button type="button" onclick="fetchTrafficCam()">🗺️ 3D Area Map</button>
                     <button type="button" onclick="enableOptInGPS()">📍 Allow GPS</button>
                     <button type="button" onclick="openLaptopGuard()">🛡️ Laptop OTP</button>
                 </div>
@@ -1535,12 +1577,15 @@ HTML_INTERFACE = """<!DOCTYPE html>
 
         <aside class="right-drawer">
             <div class="drawer-card">
-                <div class="card-title">TELECOM OSINT, MEDIA CHECK & 3D GPS</div>
+                <div class="card-title">
+                    <span>TELECOM OSINT, MEDIA & 3D MAP</span>
+                    <button type="button" class="btn-ghost" style="padding:3px 8px; font-size:11px;" onclick="toggleMapSize()">⛶ Size</button>
+                </div>
                 <div class="osint-row">
                     <input type="text" id="targetInput" placeholder="017xxxxxxxx or @handle">
                     <button type="button" class="btn-accent" onclick="runOSINTScan()">Check SIM</button>
                 </div>
-                <div class="media-preview" id="media-output">[Upload Media or click Allow GPS / 3D Village Map]</div>
+                <div class="media-preview" id="media-output">[Upload Media or click Allow GPS / 3D Live GPS & Village Map]</div>
                 <button type="button" class="btn-ghost" id="socialCheckBtn" onclick="checkUploadedMediaSocial()" style="display:none;">🔍 Check Social Presence</button>
                 <button type="button" class="btn-ghost" onclick="fetchLocation()">📍 3D Live GPS & Village Map</button>
             </div>
@@ -1590,6 +1635,26 @@ HTML_INTERFACE = """<!DOCTYPE html>
             }[ch]));
         }
 
+        function linkifyEscapedText(text) {
+            const escaped = escapeHtml(text ?? "");
+            return escaped.replace(
+                /(https?:\/\/[^\s<]+)/gi,
+                url => `<a href="${url}" target="_blank" rel="noopener noreferrer">${url}</a>`
+            );
+        }
+
+        function setMapExpanded(expanded) {
+            const preview = document.getElementById("media-output");
+            if (!preview) return;
+            preview.classList.toggle("map-expanded", Boolean(expanded));
+        }
+
+        function toggleMapSize() {
+            const preview = document.getElementById("media-output");
+            if (!preview) return;
+            preview.classList.toggle("map-expanded");
+        }
+
         let highThinkingEnabled = true;
         function toggleHighThinking() {
             highThinkingEnabled = !highThinkingEnabled;
@@ -1633,7 +1698,7 @@ HTML_INTERFACE = """<!DOCTYPE html>
                 messages: [
                     {
                         role: "ai",
-                        text: "স্বাগতম ওমর! AeRo workspace (High Thinking + Voice Recognition) প্রস্তুত।"
+                        text: "স্বাগতম ওমর! AeRo workspace (Gemini + PC/Ollama Control + 3D Map) প্রস্তুত।"
                     }
                 ]
             };
@@ -1686,7 +1751,7 @@ HTML_INTERFACE = """<!DOCTYPE html>
             log.innerHTML = sess.messages.map(m => {
                 const cls = m.role === "user" ? "log-msg user-msg" : "log-msg ai-msg";
                 const styleAttr = m.color ? ` style="color:${escapeHtml(m.color)};"` : "";
-                return `<div class="${cls}"${styleAttr}>${escapeHtml(m.text)}</div>`;
+                return `<div class="${cls}"${styleAttr}>${linkifyEscapedText(m.text)}</div>`;
             }).join("");
             log.scrollTop = log.scrollHeight;
         }
@@ -1982,6 +2047,7 @@ HTML_INTERFACE = """<!DOCTYPE html>
             }
             const lat = pos.coords.latitude;
             const lon = pos.coords.longitude;
+            setMapExpanded(true);
             document.getElementById("media-output").innerHTML = `<iframe width="100%" height="100%" frameborder="0" src="/show_map?lat=${lat}&lon=${lon}&zoom=17" style="border-radius:8px;"></iframe>`;
             fetch('/log_visitor_location', {
                 method: 'POST',
@@ -2032,6 +2098,7 @@ HTML_INTERFACE = """<!DOCTYPE html>
         async function uploadMediaFile(input) {
             const file = input.files && input.files[0];
             if (!file) return;
+            setMapExpanded(false);
             const preview = document.getElementById("media-output");
             const formData = new FormData();
             formData.append("file", file);
@@ -2108,7 +2175,12 @@ HTML_INTERFACE = """<!DOCTYPE html>
                     signal: controller.signal
                 });
                 const data = await res.json();
-                appendMessageToThread("ai", "> AeRo: " + (data.reply || data.message || "No response."));
+                const replyText = data.reply || data.message || "No response.";
+                appendMessageToThread("ai", "> AeRo: " + replyText);
+                if (data.map_url) {
+                    setMapExpanded(true);
+                    document.getElementById("media-output").innerHTML = `<iframe width="100%" height="100%" frameborder="0" src="${data.map_url}" style="border-radius:8px;"></iframe>`;
+                }
             } catch (err) {
                 const reason = (err && err.name === "AbortError")
                     ? "সার্ভার/মডেল উত্তর দিতে অনেক সময় নিয়েছে।"
@@ -2138,8 +2210,11 @@ HTML_INTERFACE = """<!DOCTYPE html>
         }
 
         function fetchLocation() {
+            setMapExpanded(true);
+            const fallbackUrl = "/show_map?lat=25.4126&lon=89.2695&zoom=16";
+            document.getElementById("media-output").innerHTML = `<iframe width="100%" height="100%" frameborder="0" src="${fallbackUrl}" style="border-radius:8px;"></iframe>`;
             if (!navigator.geolocation) {
-                alert("Geolocation not supported by this browser.");
+                appendMessageToThread("ai", "> Showing default 3D Map (browser geolocation unavailable).");
                 return;
             }
             appendMessageToThread("ai", "> Requesting 3D Satellite GPS lock...");
@@ -2156,13 +2231,14 @@ HTML_INTERFACE = """<!DOCTYPE html>
                         if (d.status === "success") appendMessageToThread("ai", "> " + d.report);
                     });
                 },
-                () => appendMessageToThread("ai", "> [GPS ERROR]: Please allow location access in browser!", "#f28b82"),
+                () => appendMessageToThread("ai", "> [GPS]: Showing 3D Map at default location; allow GPS for exact live position.", "#f28b82"),
                 { enableHighAccuracy: false, maximumAge: 15000, timeout: 10000 }
             );
         }
 
         function fetchTrafficCam() {
-            document.getElementById("media-output").innerHTML = `<iframe width="100%" height="100%" src="https://www.youtube.com/embed/live_stream?channel=UCupvZG-5ko_eiXAupbDfxWw" frameborder="0" allowfullscreen style="border-radius:8px;"></iframe>`;
+            setMapExpanded(true);
+            document.getElementById("media-output").innerHTML = `<iframe width="100%" height="100%" frameborder="0" src="/show_map?lat=25.4126&lon=89.2695&zoom=15" style="border-radius:8px;"></iframe>`;
             fetch('/public_cameras')
                 .then(r => r.json())
                 .then(d => {
@@ -2227,10 +2303,17 @@ PC_BRIDGE_RESULTS = {}
 PC_BRIDGE_LOCK = threading.Lock()
 PC_BRIDGE_TOKEN = os.environ.get("AERO_REMOTE_TOKEN", "").strip()
 PC_BRIDGE_ACTIONS = {
-    "open youtube": "open youtube", "open google": "open google", "open whatsapp": "open whatsapp",
-    "open instagram": "open instagram", "open facebook": "open facebook", "open spotify": "open spotify",
-    "open telegram": "open telegram", "open github": "open github", "open netflix": "open netflix",
-    "open linkedin": "open linkedin", "volume up": "volume up", "volume down": "volume down", "screenshot": "screenshot",
+    "open youtube": "open youtube", "close youtube": "close youtube",
+    "open google": "open google", "close google": "close google",
+    "open whatsapp": "open whatsapp", "close whatsapp": "close whatsapp",
+    "open instagram": "open instagram", "close instagram": "close instagram",
+    "open facebook": "open facebook", "close facebook": "close facebook",
+    "open spotify": "open spotify", "close spotify": "close spotify",
+    "open telegram": "open telegram", "close telegram": "close telegram",
+    "open github": "open github", "close github": "close github",
+    "open netflix": "open netflix", "close netflix": "close netflix",
+    "open linkedin": "open linkedin", "close linkedin": "close linkedin",
+    "volume up": "volume up", "volume down": "volume down", "screenshot": "screenshot",
 }
 
 
@@ -2243,24 +2326,29 @@ def _bridge_auth_ok():
 
 def _classify_remote_pc_action(query):
     q = re.sub(r"\s+", " ", (query or "").strip().lower())
-    aliases = {
-        "open youtube": ("open youtube", "youtube khulo", "youtube kholo"),
-        "open google": ("open google", "google khulo", "google kholo"),
-        "open whatsapp": ("open whatsapp", "whatsapp khulo", "whatsapp kholo"),
-        "open instagram": ("open instagram", "instagram khulo", "instagram kholo"),
-        "open facebook": ("open facebook", "facebook khulo", "facebook kholo"),
-        "open spotify": ("open spotify", "spotify khulo", "spotify kholo"),
-        "open telegram": ("open telegram", "telegram khulo", "telegram kholo"),
-        "open github": ("open github", "github khulo", "github kholo"),
-        "open netflix": ("open netflix", "netflix khulo", "netflix kholo"),
-        "open linkedin": ("open linkedin", "open linked", "linkedin khulo", "linkedin kholo"),
-        "volume up": ("volume up", "volume barhao", "sound barhao"),
-        "volume down": ("volume down", "volume komao", "sound komao"),
-        "screenshot": ("take screenshot", "screenshot nao", "screenshot"),
+    is_close = any(re.search(rf"\b{w}\b", q) for w in ["close", "bondho", "বন্ধ"])
+    site_map = {
+        "youtube": ("youtube", "youtub", "yt"),
+        "google": ("google",),
+        "whatsapp": ("whatsapp", "wa"),
+        "instagram": ("instagram", "insta"),
+        "facebook": ("facebook", "fb"),
+        "spotify": ("spotify",),
+        "telegram": ("telegram",),
+        "github": ("github",),
+        "netflix": ("netflix",),
+        "linkedin": ("linkedin", "linked"),
     }
-    for action, phrases in aliases.items():
-        if any(phrase in q for phrase in phrases):
-            return action
+    for site, tokens in site_map.items():
+        if any(re.search(rf"\b{re.escape(tok)}\b", q) for tok in tokens):
+            return f"close {site}" if is_close else f"open {site}"
+
+    if any(p in q for p in ("volume up", "volume barhao", "sound barhao")):
+        return "volume up"
+    if any(p in q for p in ("volume down", "volume komao", "sound komao")):
+        return "volume down"
+    if any(p in q for p in ("take screenshot", "screenshot nao", "screenshot")):
+        return "screenshot"
     return None
 
 
@@ -2389,18 +2477,45 @@ if REMOTE_ACCESS_AVAILABLE:
     def show_map():
         lat = float(request.args.get('lat', LATEST_DEVICE_COORDS["lat"]))
         lon = float(request.args.get('lon', LATEST_DEVICE_COORDS["lon"]))
-        zoom = int(request.args.get('zoom', 16))
+        zoom = int(request.args.get('zoom', 17))
         if not (-90 <= lat <= 90 and -180 <= lon <= 180 and 1 <= zoom <= 20):
             return jsonify({"status": "error", "message": "Invalid map coordinates or zoom"}), 400
 
-        m = folium.Map(
-            location=[lat, lon],
-            zoom_start=zoom,
-            tiles='https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}',
-            attr='Esri &mdash; Satellite View'
-        )
-        folium.Marker([lat, lon], tooltip=LATEST_DEVICE_COORDS["label"], popup="Opt-In Live GPS Target").add_to(m)
-        return m._repr_html_()
+        html_3d = f"""<!DOCTYPE html>
+<html>
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
+  <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+  <style>
+    html, body, #map3d {{ width: 100%; height: 100%; margin: 0; padding: 0; background: #0b0e14; overflow: hidden; }}
+    .map-stage {{
+      width: 100%; height: 100%;
+      transform: perspective(900px) rotateX(22deg) scale(1.06);
+      transform-origin: center center;
+    }}
+    .hud-tag {{
+      position: absolute; top: 8px; left: 8px; z-index: 999;
+      background: rgba(15, 23, 42, 0.88); color: #38bdf8;
+      padding: 4px 9px; border-radius: 6px; font: 600 11px/1.3 Consolas, monospace;
+      border: 1px solid rgba(56, 189, 248, 0.45);
+    }}
+  </style>
+</head>
+<body>
+  <div class="hud-tag">3D SAT VIEW • {lat:.5f}, {lon:.5f}</div>
+  <div class="map-stage"><div id="map3d"></div></div>
+  <script>
+    const map = L.map('map3d', {{ zoomControl: false }}).setView([{lat}, {lon}], {zoom});
+    L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{{z}}/{{y}}/{{x}}', {{
+      maxZoom: 19, attribution: 'Esri Satellite'
+    }}).addTo(map);
+    L.circleMarker([{lat}, {lon}], {{ radius: 9, color: '#ff007f', fillColor: '#00f0ff', fillOpacity: 0.85 }}).addTo(map);
+  </script>
+</body>
+</html>"""
+        return html_3d
 
     @app.route("/track_live_village", methods=['POST'])
     def track_live_village():
@@ -2540,6 +2655,11 @@ if REMOTE_ACCESS_AVAILABLE:
                     pass
                 return jsonify({"status": "blocked", "reply": threat_msg})
 
+            map_url = None
+            low_c = cleaned.lower()
+            if any(k in low_c for k in ["3d map", "map", "ম্যাপ", "location", "লোকেশন", "cctv", "camera"]):
+                map_url = f"/show_map?lat={LATEST_DEVICE_COORDS['lat']}&lon={LATEST_DEVICE_COORDS['lon']}&zoom=16"
+
             remote_action = _classify_remote_pc_action(cleaned)
             if remote_action:
                 if not _bridge_auth_ok():
@@ -2571,7 +2691,10 @@ if REMOTE_ACCESS_AVAILABLE:
                     speak(reply)
                 except Exception:
                     pass
-            return jsonify({"status": "success", "reply": reply})
+            payload = {"status": "success", "reply": reply}
+            if map_url:
+                payload["map_url"] = map_url
+            return jsonify(payload)
         except Exception as e:
             return jsonify({"status": "error", "message": str(e)}), 500
 
@@ -2585,12 +2708,7 @@ def aero_pc_agent_loop():
     if not cloud_url or not token:
         print("Aero PC Agent disabled: set AERO_CLOUD_URL and AERO_REMOTE_TOKEN")
         return
-    safe_actions = {
-        "open youtube": "open youtube", "open google": "open google", "open whatsapp": "open whatsapp",
-        "open instagram": "open instagram", "open facebook": "open facebook", "open spotify": "open spotify",
-        "open telegram": "open telegram", "open github": "open github", "open netflix": "open netflix",
-        "open linkedin": "open linkedin", "volume up": "volume up", "volume down": "volume down", "screenshot": "screenshot",
-    }
+    safe_actions = set(PC_BRIDGE_ACTIONS.keys())
     headers = {"X-Aero-Token": token}
     print("Aero PC Agent polling Cloud relay (restricted action allowlist)")
     while True:
@@ -2609,6 +2727,11 @@ def aero_pc_agent_loop():
                             if url:
                                 webbrowser.open(url)
                                 result = f"Opened {site} on paired PC"
+                        elif action.startswith("close "):
+                            site = action.split(" ", 1)[1]
+                            if DESKTOP_LIBS_AVAILABLE:
+                                pyautogui.hotkey("ctrl", "w")
+                            result = f"Closed {site} tab on paired PC"
                         elif action == "volume up":
                             if DESKTOP_LIBS_AVAILABLE:
                                 pyautogui.press("volumeup", presses=3, interval=0.08)
