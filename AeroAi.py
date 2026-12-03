@@ -2298,6 +2298,25 @@ HTML_INTERFACE = """<!DOCTYPE html>
 </html>
 """
 
+DEFAULT_PC_PIN = (os.environ.get("AERO_PIN", "") or SECURITY_STATE.get("secret_pin", "") or "1234").strip()
+PIN_UNLOCKED_UNTIL = 0.0
+PIN_LOCK = threading.Lock()
+
+
+def _extract_and_check_pin(query_text):
+    text = str(query_text or "")
+    m = re.search(r"\bpin[:\s-]*([0-9]{4,8})\b", text, flags=re.IGNORECASE)
+    if m and m.group(1) == DEFAULT_PC_PIN:
+        cleaned = re.sub(r"\bpin[:\s-]*[0-9]{4,8}\b", "", text, flags=re.IGNORECASE).strip()
+        return True, cleaned
+    return False, text
+
+
+def _is_pin_session_valid():
+    with PIN_LOCK:
+        return time.time() < PIN_UNLOCKED_UNTIL
+
+
 PC_BRIDGE_QUEUE = []
 PC_BRIDGE_RESULTS = {}
 PC_BRIDGE_LOCK = threading.Lock()
@@ -2660,15 +2679,19 @@ if REMOTE_ACCESS_AVAILABLE:
             if any(k in low_c for k in ["3d map", "map", "ম্যাপ", "location", "লোকেশন", "cctv", "camera"]):
                 map_url = f"/show_map?lat={LATEST_DEVICE_COORDS['lat']}&lon={LATEST_DEVICE_COORDS['lon']}&zoom=16"
 
+            pin_ok, cleaned_cmd = _extract_and_check_pin(cleaned)
+            if pin_ok:
+                with PIN_LOCK:
+                    PIN_UNLOCKED_UNTIL = time.time() + 1800
+                cleaned = cleaned_cmd or cleaned
+
             remote_action = _classify_remote_pc_action(cleaned)
             if remote_action:
-                if not _bridge_auth_ok():
-                    return jsonify({"status": "unauthorized", "reply": "Remote PC control is locked. Set and enter your AERO_REMOTE_TOKEN to authorize paired-PC commands."}), 401
-                if not _is_laptop_control_unlocked():
+                if not (pin_ok or _is_pin_session_valid() or _bridge_auth_ok()):
                     return jsonify({
-                        "status": "otp_required",
-                        "reply": "ল্যাপটপ কন্ট্রোল সুরক্ষিত: আগে ফ্রন্ট ক্যামেরা, ভয়েস এবং OTP যাচাই সম্পন্ন করো।"
-                    }), 423
+                        "status": "pin_required",
+                        "reply": "ল্যাপটপ কন্ট্রোল লক আছে। পিন দিয়ে আনলক করতে লিখো: `pin তোমার_পিন` (যেমন: `pin 1234` বা `pin 1234 open fb`)।"
+                    })
                 task_id = uuid.uuid4().hex
                 with PC_BRIDGE_LOCK:
                     PC_BRIDGE_QUEUE.append({"id": task_id, "action": remote_action, "created": time.time()})
