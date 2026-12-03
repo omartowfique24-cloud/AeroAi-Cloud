@@ -87,8 +87,8 @@ SECURITY_STATE = {
     "is_authenticated": True,
     "waiting_for_pin": False,
     "secret_pin": os.environ.get("AERO_PIN", ""),
-    "user_phone": os.environ.get("AERO_ALERT_PHONE", "01708323751").strip(),         # তোমার ফোন নম্বর
-    "user_email": os.environ.get("AERO_ALERT_EMAIL", "omartowfique24@gmail.com").strip(),  # তোমার Gmail
+    "user_phone": os.environ.get("AERO_ALERT_PHONE", "017xxxxxxxx").strip(),         # তোমার ফোন নম্বর
+    "user_email": os.environ.get("AERO_ALERT_EMAIL", "Yourname@gmail.com").strip(),  # তোমার Gmail
     "gmail_app_password": os.environ.get("GMAIL_APP_PASSWORD", "").strip(),          # ১৬ অক্ষরের Google App Password
 }
 # ==============================================================================
