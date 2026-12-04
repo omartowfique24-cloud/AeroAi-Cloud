@@ -1094,45 +1094,59 @@ class HologramHUD(QMainWindow):
 HTML_INTERFACE = """<!DOCTYPE html>
 <html>
 <head>
-    <title>AeRo Ai - Gemini Focus Workspace, Cloud & Laptop Control</title>
+    <title>AeRo</title>
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <style>
         * { box-sizing: border-box; }
         html, body {
             width: 100%;
-            min-height: 100vh;
+            height: 100vh;
+            max-height: 100vh;
             margin: 0;
             padding: 0;
             background-color: #131314;
             color: #e3e3e3;
             font-family: 'Segoe UI', system-ui, -apple-system, sans-serif;
-            overflow-x: hidden;
+            overflow: hidden;
         }
         .gemini-shell {
             display: flex;
-            min-height: 100vh;
             width: 100%;
+            height: 100vh;
+            overflow: hidden;
         }
+        /* Left Gemini Navigation Rail */
         .left-rail {
-            width: 260px;
+            width: 268px;
+            height: 100vh;
             background: #1e1f20;
             border-right: 1px solid #2d2f31;
             display: flex;
             flex-direction: column;
-            padding: 14px 12px;
-            gap: 10px;
+            padding: 12px 10px;
+            gap: 8px;
             flex-shrink: 0;
+            overflow-y: auto;
+            transition: width 0.2s ease;
+        }
+        .left-rail.collapsed {
+            width: 64px;
+            padding: 12px 8px;
+        }
+        .left-rail.collapsed .hide-when-collapsed {
+            display: none !important;
         }
         .rail-top {
             display: flex;
             align-items: center;
             justify-content: space-between;
-            gap: 8px;
+            gap: 6px;
         }
         .brand-pill {
             display: flex;
             align-items: center;
-            gap: 10px;
+            gap: 9px;
+            min-width: 0;
         }
         .brand-mark {
             width: 34px;
@@ -1145,41 +1159,77 @@ HTML_INTERFACE = """<!DOCTYPE html>
             display: flex;
             align-items: center;
             justify-content: center;
+            flex-shrink: 0;
         }
-        .brand-title { font-size: 17px; font-weight: 700; color: #f0f4f9; }
-        .brand-sub { font-size: 10px; color: #9aa0a6; letter-spacing: 0.8px; }
-        .new-chat-pill {
+        .brand-title { font-size: 16px; font-weight: 700; color: #f0f4f9; }
+        .brand-sub { font-size: 10px; color: #9aa0a6; letter-spacing: 0.7px; }
+        .icon-toggle-btn {
             background: #282a2c;
-            color: #e3e3e3;
             border: 1px solid #3c4043;
+            color: #e3e3e3;
+            border-radius: 10px;
+            width: 32px;
+            height: 32px;
+            cursor: pointer;
+            font-size: 14px;
+            flex-shrink: 0;
+        }
+        .icon-toggle-btn:hover { background: #333537; }
+        .nav-menu {
+            display: flex;
+            flex-direction: column;
+            gap: 4px;
+            margin-top: 4px;
+        }
+        .nav-item {
+            display: flex;
+            align-items: center;
+            gap: 10px;
+            width: 100%;
+            background: transparent;
+            border: 1px solid transparent;
+            color: #e3e3e3;
             border-radius: 20px;
-            padding: 8px 14px;
+            padding: 9px 12px;
             font-size: 13px;
             font-weight: 600;
             cursor: pointer;
             text-align: left;
+            transition: background 0.15s ease;
         }
-        .new-chat-pill:hover { background: #333537; }
+        .nav-item:hover { background: #282a2c; }
+        .nav-item.active {
+            background: #2b3446;
+            color: #d3e3fd;
+            border-color: #3f5375;
+        }
+        .nav-icon {
+            font-size: 16px;
+            width: 22px;
+            text-align: center;
+            flex-shrink: 0;
+        }
         .section-label {
             font-size: 11px;
             font-weight: 700;
             color: #9aa0a6;
             letter-spacing: 0.6px;
-            margin-top: 6px;
-            padding: 0 4px;
+            margin-top: 8px;
+            padding: 0 8px;
         }
         .history-list {
             display: flex;
             flex-direction: column;
-            gap: 5px;
-            max-height: 220px;
+            gap: 4px;
+            flex: 1;
+            min-height: 90px;
             overflow-y: auto;
         }
         .history-item {
             background: transparent;
-            padding: 8px 10px;
-            border-radius: 18px;
-            font-size: 13px;
+            padding: 7px 10px;
+            border-radius: 16px;
+            font-size: 12.5px;
             color: #e3e3e3;
             display: flex;
             justify-content: space-between;
@@ -1203,79 +1253,151 @@ HTML_INTERFACE = """<!DOCTYPE html>
             border: none;
             color: #9aa0a6;
             cursor: pointer;
-            font-size: 13px;
+            font-size: 12px;
             padding: 0 4px;
         }
         .delete-btn:hover { color: #f28b82; }
-        .sms-box {
+
+        /* Workspace Main Area */
+        .workspace-area {
+            flex: 1;
+            height: 100vh;
+            display: flex;
+            flex-direction: row;
+            min-width: 0;
+            overflow: hidden;
+            background: #131314;
+        }
+
+        /* Large 3D Map Panel (shown when 3D Map feature is clicked) */
+        .map-primary-panel {
+            display: none;
+            flex: 1;
+            height: 100vh;
+            flex-direction: column;
+            background: #0b0e14;
+            border-right: 1px solid #2d2f31;
+            min-width: 0;
+            overflow: hidden;
+        }
+        .workspace-area.map-mode .map-primary-panel {
+            display: flex;
+            flex: 1.65;
+        }
+        .map-toolbar {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            flex-wrap: wrap;
+            gap: 8px;
+            padding: 8px 14px;
+            background: #1e1f20;
+            border-bottom: 1px solid #2d2f31;
+            flex-shrink: 0;
+        }
+        .map-search-group {
+            display: flex;
+            align-items: center;
+            gap: 6px;
+            flex: 1;
+            min-width: 220px;
+            max-width: 480px;
+        }
+        .map-search-group input {
+            flex: 1;
+            min-width: 0;
+            background: #131314;
+            border: 1px solid #3c4043;
+            border-radius: 18px;
+            color: #f0f4f9;
+            padding: 6px 12px;
+            font-size: 13px;
+            outline: none;
+        }
+        .map-frame-wrap {
+            flex: 1;
+            width: 100%;
+            height: 100%;
+            position: relative;
+            overflow: hidden;
+        }
+        .map-frame-wrap iframe {
+            width: 100%;
+            height: 100%;
+            border: none;
+            display: block;
+        }
+
+        /* Feature Drawer Panel (SMS / SIM OSINT / Media) */
+        .feature-panel {
+            display: none;
+            width: 340px;
+            height: 100vh;
+            background: #1a1b1d;
+            border-right: 1px solid #2d2f31;
+            padding: 14px;
+            flex-direction: column;
+            gap: 12px;
+            overflow-y: auto;
+            flex-shrink: 0;
+        }
+        .feature-panel.open {
+            display: flex;
+        }
+        .feature-card {
             background: #131314;
             border: 1px solid #2d2f31;
-            border-radius: 14px;
-            padding: 10px;
+            border-radius: 16px;
+            padding: 12px;
             display: flex;
             flex-direction: column;
-            gap: 7px;
+            gap: 9px;
         }
-        .sms-box input, .sms-box textarea {
+        .feature-header {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            font-size: 13px;
+            font-weight: 700;
+            color: #a8c7fa;
+        }
+        .feature-card input, .feature-card textarea {
             width: 100%;
             background: #1e1f20;
             border: 1px solid #3c4043;
             border-radius: 10px;
             color: #e3e3e3;
-            padding: 7px 9px;
-            font-size: 12px;
+            padding: 8px 10px;
+            font-size: 13px;
             font-family: inherit;
             outline: none;
         }
-        .sms-box textarea { resize: none; height: 54px; }
-        .btn-accent {
-            background: #a8c7fa;
-            color: #062e6f;
-            border: none;
-            border-radius: 18px;
-            padding: 8px 12px;
-            font-size: 12px;
-            font-weight: 700;
-            cursor: pointer;
-        }
-        .btn-accent:hover { background: #c2e7ff; }
-        .btn-ghost {
-            background: #282a2c;
-            color: #e3e3e3;
-            border: 1px solid #3c4043;
-            border-radius: 18px;
-            padding: 7px 12px;
-            font-size: 12px;
-            font-weight: 600;
-            cursor: pointer;
-        }
-        .btn-ghost:hover { background: #333537; }
-        .btn-danger {
-            background: #5c1f24;
-            color: #f8b4b4;
-            border: 1px solid #8c2d35;
-            border-radius: 18px;
-            padding: 7px 12px;
-            font-size: 12px;
-            font-weight: 600;
-            cursor: pointer;
-        }
+        .feature-card textarea { resize: none; height: 84px; }
+
+        /* Chat Stage (Full center by default, compact right sidebar when 3D Map is active) */
         .center-stage {
             flex: 1;
+            height: 100vh;
             display: flex;
             flex-direction: column;
-            justify-content: space-between;
             min-width: 0;
+            overflow: hidden;
             background: #131314;
+        }
+        .workspace-area.map-mode .center-stage {
+            flex: 0 0 380px;
+            width: 380px;
+            max-width: 380px;
         }
         .top-bar {
             display: flex;
             align-items: center;
-            justify-content: flex-end;
+            justify-content: space-between;
             flex-wrap: wrap;
             gap: 8px;
-            padding: 10px 18px;
+            padding: 9px 16px;
             border-bottom: 1px solid #222426;
+            flex-shrink: 0;
         }
         .status-pills {
             display: flex;
@@ -1302,27 +1424,30 @@ HTML_INTERFACE = """<!DOCTYPE html>
             color: #d3e3fd;
             border-color: #7cacf8;
         }
+        /* Internal-only scroll container so full page NEVER jumps upward */
         .chat-stream-wrap {
             flex: 1;
+            min-height: 0;
+            width: 100%;
+            overflow-y: auto;
+            overflow-x: hidden;
+            padding: 16px;
             display: flex;
             flex-direction: column;
             align-items: center;
-            padding: 16px;
-            overflow-y: auto;
+            scroll-behavior: smooth;
         }
         #log {
             width: 100%;
-            max-width: 820px;
-            min-height: 220px;
+            max-width: 800px;
             display: flex;
             flex-direction: column;
             gap: 12px;
-            padding-bottom: 16px;
         }
         .log-msg {
             padding: 11px 15px;
             border-radius: 16px;
-            line-height: 1.5;
+            line-height: 1.52;
             font-size: 14px;
             word-break: break-word;
             display: block;
@@ -1331,7 +1456,7 @@ HTML_INTERFACE = """<!DOCTYPE html>
             background: #282a2c;
             color: #f0f4f9;
             align-self: flex-end;
-            max-width: 82%;
+            max-width: 84%;
         }
         .ai-msg {
             background: #1e1f20;
@@ -1340,7 +1465,6 @@ HTML_INTERFACE = """<!DOCTYPE html>
             align-self: flex-start;
             max-width: 92%;
             white-space: pre-line;
-            position: relative;
         }
         .msg-copy-btn {
             margin-top: 8px;
@@ -1362,24 +1486,25 @@ HTML_INTERFACE = """<!DOCTYPE html>
         }
         .composer-wrap {
             width: 100%;
+            flex-shrink: 0;
             display: flex;
             flex-direction: column;
             align-items: center;
-            padding: 10px 16px 14px;
-            gap: 8px;
+            padding: 10px 14px 12px;
+            gap: 6px;
             border-top: 1px solid #222426;
             background: #131314;
         }
         .prompt-box {
             width: 100%;
-            max-width: 820px;
+            max-width: 800px;
             background: #1e1f20;
             border: 1px solid #3c4043;
             border-radius: 26px;
-            padding: 8px 14px;
+            padding: 7px 12px;
             display: flex;
             align-items: center;
-            gap: 8px;
+            gap: 6px;
         }
         .prompt-box input {
             flex: 1;
@@ -1387,97 +1512,66 @@ HTML_INTERFACE = """<!DOCTYPE html>
             background: transparent;
             border: none;
             color: #f0f4f9;
-            font-size: 15px;
+            font-size: 14.5px;
             outline: none;
         }
-        .tool-row {
-            width: 100%;
-            max-width: 820px;
-            display: grid;
-            grid-template-columns: repeat(4, minmax(0, 1fr));
-            gap: 6px;
+        .btn-accent {
+            background: #a8c7fa;
+            color: #062e6f;
+            border: none;
+            border-radius: 18px;
+            padding: 7px 13px;
+            font-size: 12px;
+            font-weight: 700;
+            cursor: pointer;
+            white-space: nowrap;
         }
-        .tool-row button {
-            background: #1e1f20;
+        .btn-accent:hover { background: #c2e7ff; }
+        .btn-ghost {
+            background: #282a2c;
             color: #e3e3e3;
-            border: 1px solid #2d2f31;
-            border-radius: 14px;
-            padding: 8px 6px;
+            border: 1px solid #3c4043;
+            border-radius: 18px;
+            padding: 6px 11px;
             font-size: 12px;
             font-weight: 600;
             cursor: pointer;
+            white-space: nowrap;
         }
-        .tool-row button:hover { background: #282a2c; }
+        .btn-ghost:hover { background: #333537; }
+        .btn-danger {
+            background: #5c1f24;
+            color: #f8b4b4;
+            border: 1px solid #8c2d35;
+            border-radius: 18px;
+            padding: 6px 11px;
+            font-size: 12px;
+            font-weight: 600;
+            cursor: pointer;
+            white-space: nowrap;
+        }
         #mic-btn.listening { background: #7f1d1d; border-color: #ef4444; color: #fecaca; }
-        .right-drawer {
-            width: 340px;
-            background: #1e1f20;
-            border-left: 1px solid #2d2f31;
-            padding: 14px;
-            display: flex;
-            flex-direction: column;
-            gap: 10px;
-            overflow-y: auto;
-            flex-shrink: 0;
-        }
-        .drawer-card {
-            background: #131314;
-            border: 1px solid #2d2f31;
-            border-radius: 14px;
-            padding: 10px;
-            display: flex;
-            flex-direction: column;
-            gap: 8px;
-        }
-        .card-title {
-            font-size: 12px;
-            font-weight: 700;
-            color: #a8c7fa;
-            letter-spacing: 0.4px;
-            display: flex;
-            align-items: center;
-            justify-content: space-between;
-            gap: 6px;
-        }
-        .osint-row { display: flex; gap: 6px; }
-        .osint-row input {
-            flex: 1;
-            min-width: 0;
-            background: #1e1f20;
-            border: 1px solid #3c4043;
-            border-radius: 10px;
-            color: #e3e3e3;
-            padding: 6px 8px;
-            font-size: 12px;
-        }
         .media-preview {
-            min-height: 165px;
-            height: 165px;
+            min-height: 150px;
+            max-height: 200px;
             background: #0b0c0d;
             border: 1px dashed #3c4043;
             border-radius: 12px;
             display: flex;
-            flex-direction: column;
             align-items: center;
             justify-content: center;
             text-align: center;
             color: #9aa0a6;
             font-size: 12px;
-            padding: 6px;
             overflow: hidden;
-            transition: height 0.25s ease, min-height 0.25s ease;
-        }
-        .media-preview.map-expanded {
-            min-height: 440px;
-            height: 440px;
         }
         .devices-box {
             background: #0b0c0d;
             border: 1px solid #2d2f31;
             border-radius: 10px;
             padding: 8px;
-            font-size: 12px;
-            max-height: 105px;
+            font-size: 11.5px;
+            max-height: 110px;
             overflow-y: auto;
             color: #c4c7c5;
         }
@@ -1522,99 +1616,141 @@ HTML_INTERFACE = """<!DOCTYPE html>
             font-size: 13px;
         }
         .guard-actions { display: flex; flex-wrap: wrap; gap: 6px; }
-        @media (max-width: 960px) {
-            .gemini-shell { flex-direction: column; }
-            .left-rail, .right-drawer { width: 100%; border-left: none; border-right: none; border-top: 1px solid #2d2f31; }
-            .tool-row { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+        @media (max-width: 900px) {
+            .left-rail { width: 64px; }
+            .left-rail .hide-when-collapsed { display: none !important; }
+            .workspace-area.map-mode { flex-direction: column; }
+            .workspace-area.map-mode .map-primary-panel { flex: 1.2; width: 100%; }
+            .workspace-area.map-mode .center-stage { flex: 1; width: 100%; max-width: 100%; }
         }
     </style>
 </head>
 <body>
     <div class="gemini-shell">
-        <aside class="left-rail">
+        <!-- Left Gemini Sidebar -->
+        <aside class="left-rail" id="leftRail">
             <div class="rail-top">
                 <div class="brand-pill">
                     <div class="brand-mark">A</div>
-                    <div>
-                        <div class="brand-title">AeRo Ai</div>
-                        <div class="brand-sub" id="mode-subtitle">GEMINI WORKSPACE</div>
+                    <div class="hide-when-collapsed">
+                        <div class="brand-title">AeRo</div>
                     </div>
                 </div>
-                <span class="pill" id="mode-badge">MODE: AUTO</span>
+                <button type="button" class="icon-toggle-btn" title="Toggle Sidebar" onclick="toggleSidebar()">☰</button>
             </div>
 
-            <button type="button" class="new-chat-pill" onclick="startNewChatSession()">+ New chat</button>
+            <nav class="nav-menu">
+                <button type="button" class="nav-item active" id="nav-chat" onclick="activateFeature('chat')">
+                    <span class="nav-icon">✏️</span>
+                    <span class="hide-when-collapsed">New chat</span>
+                </button>
+                <button type="button" class="nav-item" id="nav-map" onclick="activateFeature('map')">
+                    <span class="nav-icon">🗺️</span>
+                    <span class="hide-when-collapsed">3D Map</span>
+                </button>
+                <button type="button" class="nav-item" id="nav-sms" onclick="activateFeature('sms')">
+                    <span class="nav-icon">💬</span>
+                    <span class="hide-when-collapsed">Phone SMS Send</span>
+                </button>
+                <button type="button" class="nav-item" id="nav-tools" onclick="activateFeature('tools')">
+                    <span class="nav-icon">🖼️</span>
+                    <span class="hide-when-collapsed">Media & SIM OSINT</span>
+                </button>
+                <button type="button" class="nav-item" id="nav-otp" onclick="openLaptopGuard()">
+                    <span class="nav-icon">🛡️</span>
+                    <span class="hide-when-collapsed">Laptop OTP</span>
+                </button>
+            </nav>
 
-            <div class="section-label">CHAT SESSIONS</div>
-            <div class="history-list" id="history-list"></div>
-            <button type="button" class="btn-danger" onclick="clearAllSessions()">Clear history</button>
-
-            <div class="section-label">DIRECT PHONE SMS</div>
-            <div class="sms-box">
-                <input type="text" id="smsPhoneInput" placeholder="Phone number (e.g. 017xxxxxxxx)">
-                <textarea id="smsMessageInput" placeholder="Write SMS text to send..."></textarea>
-                <button type="button" class="btn-accent" onclick="sendDirectSMS()">Send SMS</button>
-                <div id="smsStatusText" style="font-size:11px; color:#9aa0a6;">Gateway: Ready</div>
-            </div>
+            <div class="section-label hide-when-collapsed">RECENT CHATS</div>
+            <div class="history-list hide-when-collapsed" id="history-list"></div>
+            <button type="button" class="btn-danger hide-when-collapsed" onclick="clearAllSessions()">Clear history</button>
         </aside>
 
-        <main class="center-stage">
-            <header class="top-bar">
-                <div class="status-pills">
-                    <button type="button" class="pill thinking-pill active" id="thinking-toggle-btn" onclick="toggleHighThinking()">🧠 Thinking: HIGH</button>
-                    <span class="pill" id="date-box">-- --- ----</span>
-                    <span class="pill" id="time-box">--:--:--</span>
-                    <span class="pill">28°C (Rangpur)</span>
+        <!-- Dynamic Workspace -->
+        <div class="workspace-area" id="workspaceArea">
+            <!-- Large 3D Google-style Map Stage (opens when 3D Map is clicked; chat moves compactly to right side) -->
+            <section class="map-primary-panel" id="mapPrimaryPanel">
+                <div class="map-toolbar">
+                    <div class="map-search-group">
+                        <input type="text" id="mapSearchInput" placeholder="Search bazaar, railway station, bus stand, upazila..." onkeydown="if(event.key==='Enter'){event.preventDefault(); searchOn3DMap();}">
+                        <button type="button" class="btn-accent" onclick="searchOn3DMap()">Search</button>
+                    </div>
+                    <div style="display:flex; gap:6px; flex-wrap:wrap;">
+                        <button type="button" class="btn-accent" onclick="locateExactGPS()">📍 My Exact GPS</button>
+                        <button type="button" class="btn-ghost" onclick="close3DMapMode()">✕ Close Map</button>
+                    </div>
                 </div>
-            </header>
-
-            <section class="chat-stream-wrap">
-                <div id="log"></div>
+                <div class="map-frame-wrap" id="mapFrameWrap">
+                    <iframe id="main3DMapIframe" src="/show_map?lat=25.9255&lon=88.7495&zoom=15&label=Khansama%20Upazila"></iframe>
+                </div>
             </section>
 
-            <footer class="composer-wrap">
-                <form class="prompt-box" id="chat-form" onsubmit="event.preventDefault(); sendCommand();">
-                    <input type="file" id="mediaFileInput" accept="image/*,video/*" style="display:none;" onchange="uploadMediaFile(this)">
-                    <button type="button" class="btn-ghost" onclick="document.getElementById('mediaFileInput').click()">📎 Media</button>
-                    <input type="text" id="cmd" placeholder="Ask anything, say 'fb open'/'fb close', or ask for 3D map..." autocomplete="off">
-                    <button type="submit" id="send-btn" class="btn-accent">Send</button>
-                </form>
-
-                <div class="tool-row">
-                    <button type="button" id="mic-btn" onclick="toggleVoice()">🎙️ Speak</button>
-                    <button type="button" onclick="fetchTrafficCam()">🗺️ 3D Area Map</button>
-                    <button type="button" onclick="enableOptInGPS()">📍 Allow GPS</button>
-                    <button type="button" onclick="openLaptopGuard()">🛡️ Laptop OTP</button>
+            <!-- Optional Feature Drawer (Phone SMS or Media & SIM OSINT) -->
+            <section class="feature-panel" id="featureDrawer">
+                <!-- Phone SMS Panel -->
+                <div class="feature-card" id="smsFeatureCard" style="display:none;">
+                    <div class="feature-header">
+                        <span>📱 Direct Phone SMS Send</span>
+                        <button type="button" class="btn-ghost" style="padding:3px 8px;" onclick="closeFeatureDrawer()">✕</button>
+                    </div>
+                    <input type="text" id="smsPhoneInput" placeholder="Phone number (e.g. 017xxxxxxxx)">
+                    <textarea id="smsMessageInput" placeholder="Write SMS message here..."></textarea>
+                    <button type="button" class="btn-accent" onclick="sendDirectSMS()">Send SMS Now</button>
+                    <div id="smsStatusText" style="font-size:11.5px; color:#9aa0a6;">Gateway: Ready</div>
                 </div>
-            </footer>
-        </main>
 
-        <aside class="right-drawer">
-            <div class="drawer-card">
-                <div class="card-title">
-                    <span>TELECOM OSINT, MEDIA & 3D MAP</span>
-                    <button type="button" class="btn-ghost" style="padding:3px 8px; font-size:11px;" onclick="toggleMapSize()">⛶ Size</button>
+                <!-- Media & SIM OSINT Panel -->
+                <div class="feature-card" id="toolsFeatureCard" style="display:none;">
+                    <div class="feature-header">
+                        <span>🔍 Media & SIM OSINT</span>
+                        <button type="button" class="btn-ghost" style="padding:3px 8px;" onclick="closeFeatureDrawer()">✕</button>
+                    </div>
+                    <div style="display:flex; gap:6px;">
+                        <input type="text" id="targetInput" placeholder="017xxxxxxxx or @handle">
+                        <button type="button" class="btn-accent" onclick="runOSINTScan()">Check SIM</button>
+                    </div>
+                    <div class="media-preview" id="media-output">Upload photo/video using 📎 Media button below</div>
+                    <button type="button" class="btn-ghost" id="socialCheckBtn" onclick="checkUploadedMediaSocial()" style="display:none;">🔍 Check Social Presence</button>
+                    <div class="feature-header" style="margin-top:4px;"><span>📡 Connected GPS Devices</span></div>
+                    <div class="devices-box" id="device-list">Waiting for exact GPS lock...</div>
                 </div>
-                <div class="osint-row">
-                    <input type="text" id="targetInput" placeholder="017xxxxxxxx or @handle">
-                    <button type="button" class="btn-accent" onclick="runOSINTScan()">Check SIM</button>
-                </div>
-                <div class="media-preview" id="media-output">[Upload Media or click Allow GPS / 3D Live GPS & Village Map]</div>
-                <button type="button" class="btn-ghost" id="socialCheckBtn" onclick="checkUploadedMediaSocial()" style="display:none;">🔍 Check Social Presence</button>
-                <button type="button" class="btn-ghost" onclick="fetchLocation()">📍 3D Live GPS & Village Map</button>
-            </div>
+            </section>
 
-            <div class="drawer-card">
-                <div class="card-title">OPT-IN CONNECTED DEVICES</div>
-                <div class="devices-box" id="device-list">Waiting for user GPS permission...</div>
-                <button type="button" class="btn-danger" onclick="clearCurrentSessionMessages()">Reset Current Chat</button>
-            </div>
-        </aside>
+            <!-- Chat Stage (Centered normally; shrinks to right sidebar when 3D Map is active) -->
+            <main class="center-stage">
+                <header class="top-bar">
+                    <span class="pill" id="mode-badge">GEMINI FOCUS</span>
+                    <div class="status-pills">
+                        <button type="button" class="pill thinking-pill active" id="thinking-toggle-btn" onclick="toggleHighThinking()">🧠 Thinking: HIGH</button>
+                        <span class="pill" id="date-box">-- --- ----</span>
+                        <span class="pill" id="time-box">--:--:--</span>
+                    </div>
+                </header>
+
+                <section class="chat-stream-wrap" id="chatStreamWrap">
+                    <div id="log"></div>
+                </section>
+
+                <footer class="composer-wrap">
+                    <form class="prompt-box" id="chat-form" onsubmit="event.preventDefault(); sendCommand();">
+                        <input type="file" id="mediaFileInput" accept="image/*,video/*" style="display:none;" onchange="uploadMediaFile(this)">
+                        <button type="button" class="btn-ghost" title="Upload Media" onclick="document.getElementById('mediaFileInput').click()">📎</button>
+                        <input type="text" id="cmd" placeholder="Ask Gemini / AeRo anything..." autocomplete="off">
+                        <button type="button" class="btn-ghost" id="mic-btn" title="Voice Input" onclick="toggleVoice()">🎙️</button>
+                        <button type="submit" id="send-btn" class="btn-accent">Send</button>
+                    </form>
+                </footer>
+            </main>
+        </div>
     </div>
 
+    <!-- Laptop OTP Security Modal -->
     <div class="guard-backdrop" id="laptopGuardModal">
         <div class="guard-modal">
-            <div class="card-title">LAPTOP CONTROL SECURITY: FRONT CAM + VOICE + OTP</div>
+            <div class="feature-header">
+                <span>🛡️ LAPTOP CONTROL SECURITY: FRONT CAM + VOICE + OTP</span>
+            </div>
             <div style="font-size:12px; color:#c4c7c5;">1) Front camera check -> 2) Voice passphrase -> 3) OTP verification</div>
 
             <video id="guardVideo" autoplay playsinline muted></video>
@@ -1643,6 +1779,72 @@ HTML_INTERFACE = """<!DOCTYPE html>
     </div>
 
     <script>
+        function toggleSidebar() {
+            document.getElementById("leftRail").classList.toggle("collapsed");
+        }
+
+        function setActiveNav(id) {
+            document.querySelectorAll(".nav-item").forEach(el => el.classList.remove("active"));
+            const target = document.getElementById(id);
+            if (target) target.classList.add("active");
+        }
+
+        function open3DMapMode(mapUrl = "") {
+            const ws = document.getElementById("workspaceArea");
+            ws.classList.add("map-mode");
+            closeFeatureDrawer(false);
+            setActiveNav("nav-map");
+            const iframe = document.getElementById("main3DMapIframe");
+            if (iframe && mapUrl) {
+                iframe.src = mapUrl;
+            }
+        }
+
+        function close3DMapMode() {
+            document.getElementById("workspaceArea").classList.remove("map-mode");
+            setActiveNav("nav-chat");
+        }
+
+        function closeFeatureDrawer(resetNav = true) {
+            document.getElementById("featureDrawer").classList.remove("open");
+            document.getElementById("smsFeatureCard").style.display = "none";
+            document.getElementById("toolsFeatureCard").style.display = "none";
+            if (resetNav && !document.getElementById("workspaceArea").classList.contains("map-mode")) {
+                setActiveNav("nav-chat");
+            }
+        }
+
+        function activateFeature(feature) {
+            if (feature === "chat") {
+                close3DMapMode();
+                closeFeatureDrawer(false);
+                startNewChatSession();
+                setActiveNav("nav-chat");
+                return;
+            }
+            if (feature === "map") {
+                open3DMapMode();
+                locateExactGPS();
+                return;
+            }
+            if (feature === "sms") {
+                close3DMapMode();
+                document.getElementById("featureDrawer").classList.add("open");
+                document.getElementById("smsFeatureCard").style.display = "flex";
+                document.getElementById("toolsFeatureCard").style.display = "none";
+                setActiveNav("nav-sms");
+                return;
+            }
+            if (feature === "tools") {
+                close3DMapMode();
+                document.getElementById("featureDrawer").classList.add("open");
+                document.getElementById("toolsFeatureCard").style.display = "flex";
+                document.getElementById("smsFeatureCard").style.display = "none";
+                setActiveNav("nav-tools");
+                return;
+            }
+        }
+
         function copyChatMessage(index, btnEl) {
             const sess = getActiveSession();
             const msg = sess && sess.messages && sess.messages[index];
@@ -1673,18 +1875,6 @@ HTML_INTERFACE = """<!DOCTYPE html>
             );
         }
 
-        function setMapExpanded(expanded) {
-            const preview = document.getElementById("media-output");
-            if (!preview) return;
-            preview.classList.toggle("map-expanded", Boolean(expanded));
-        }
-
-        function toggleMapSize() {
-            const preview = document.getElementById("media-output");
-            if (!preview) return;
-            preview.classList.toggle("map-expanded");
-        }
-
         let highThinkingEnabled = true;
         function toggleHighThinking() {
             highThinkingEnabled = !highThinkingEnabled;
@@ -1696,8 +1886,7 @@ HTML_INTERFACE = """<!DOCTYPE html>
         }
 
         const isPhoneClient = /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent) || window.innerWidth <= 768;
-        document.getElementById("mode-badge").innerText = isPhoneClient ? "MODE: PHONE" : "MODE: DESKTOP";
-        document.getElementById("mode-subtitle").innerText = isPhoneClient ? "PHONE GEMINI EDITION" : "PC & CLOUD WORKSPACE";
+        document.getElementById("mode-badge").innerText = isPhoneClient ? "PHONE" : "DESKTOP";
 
         let currentDeviceId = localStorage.getItem("aero_device_id");
         if (!currentDeviceId) {
@@ -1715,12 +1904,12 @@ HTML_INTERFACE = """<!DOCTYPE html>
         setInterval(updateDateTime, 1000);
         updateDateTime();
 
-        const SESSIONS_STORAGE_KEY = "aero_gemini_sessions_v1";
+        const SESSIONS_STORAGE_KEY = "aero_gemini_sessions_v2";
         let chatSessions = [];
         let activeSessionId = "";
         let lastUploadedMediaFile = "";
 
-        function createDefaultSession(title = "AeRo Chat Thread") {
+        function createDefaultSession(title = "New Chat") {
             return {
                 id: "sess_" + Date.now() + "_" + Math.random().toString(36).substring(2, 6),
                 title: title,
@@ -1728,7 +1917,7 @@ HTML_INTERFACE = """<!DOCTYPE html>
                 messages: [
                     {
                         role: "ai",
-                        text: "স্বাগতম ওমর! AeRo workspace (Gemini + PC/Ollama Control + 3D Map) প্রস্তুত।"
+                        text: "স্বাগতম ওমর! বাম পাশের মেনু থেকে New chat, 3D Map বা Phone SMS Send বেছে নিতে পারো।"
                     }
                 ]
             };
@@ -1758,7 +1947,7 @@ HTML_INTERFACE = """<!DOCTYPE html>
                     }
                 }
             } catch (_) {}
-            const initial = createDefaultSession("AeRo Chat Thread");
+            const initial = createDefaultSession("New Chat");
             chatSessions = [initial];
             activeSessionId = initial.id;
             persistSessions();
@@ -1767,7 +1956,7 @@ HTML_INTERFACE = """<!DOCTYPE html>
         function getActiveSession() {
             let sess = chatSessions.find(s => s.id === activeSessionId);
             if (!sess) {
-                sess = chatSessions[0] || createDefaultSession("AeRo Chat Thread");
+                sess = chatSessions[0] || createDefaultSession("New Chat");
                 if (!chatSessions.length) chatSessions.push(sess);
                 activeSessionId = sess.id;
             }
@@ -1777,6 +1966,7 @@ HTML_INTERFACE = """<!DOCTYPE html>
         function renderActiveThread() {
             const sess = getActiveSession();
             const log = document.getElementById("log");
+            const streamWrap = document.getElementById("chatStreamWrap");
             if (!log) return;
             log.innerHTML = sess.messages.map((m, idx) => {
                 const cls = m.role === "user" ? "log-msg user-msg" : "log-msg ai-msg";
@@ -1786,15 +1976,17 @@ HTML_INTERFACE = """<!DOCTYPE html>
                     : "";
                 return `<div class="${cls}"${styleAttr}>${linkifyEscapedText(m.text)}${copyBtn}</div>`;
             }).join("");
-            log.scrollTop = log.scrollHeight;
+            if (streamWrap) {
+                streamWrap.scrollTop = streamWrap.scrollHeight;
+            }
         }
 
         function appendMessageToThread(role, text, color = "") {
             const sess = getActiveSession();
             sess.messages.push({ role: role, text: String(text ?? ""), color: color });
             sess.updatedAt = Date.now();
-            if (role === "user" && (sess.title === "AeRo Chat Thread" || sess.title === "New Chat Thread")) {
-                sess.title = String(text).trim().slice(0, 34) || "AeRo Chat Thread";
+            if (role === "user" && (sess.title === "New Chat" || sess.title === "AeRo Chat Thread")) {
+                sess.title = String(text).trim().slice(0, 32) || "New Chat";
             }
             persistSessions();
             renderActiveThread();
@@ -1810,10 +2002,9 @@ HTML_INTERFACE = """<!DOCTYPE html>
             }
             listEl.innerHTML = chatSessions.map(s => {
                 const activeCls = s.id === activeSessionId ? "history-item active-session" : "history-item";
-                const countLabel = ` (${s.messages.length})`;
                 return `
                     <div class="${activeCls}">
-                        <span class="history-text" onclick="switchChatSession('${escapeHtml(s.id)}')">${escapeHtml(s.title)}${countLabel}</span>
+                        <span class="history-text" onclick="switchChatSession('${escapeHtml(s.id)}')">${escapeHtml(s.title)}</span>
                         <button type="button" class="delete-btn" onclick="deleteChatSession(event, '${escapeHtml(s.id)}')">🗑️</button>
                     </div>
                 `;
@@ -1832,7 +2023,7 @@ HTML_INTERFACE = """<!DOCTYPE html>
             event.stopPropagation();
             chatSessions = chatSessions.filter(s => s.id !== sessionId);
             if (!chatSessions.length) {
-                const fresh = createDefaultSession("AeRo Chat Thread");
+                const fresh = createDefaultSession("New Chat");
                 chatSessions = [fresh];
                 activeSessionId = fresh.id;
             } else if (activeSessionId === sessionId) {
@@ -1844,7 +2035,7 @@ HTML_INTERFACE = """<!DOCTYPE html>
         }
 
         function startNewChatSession() {
-            const fresh = createDefaultSession("New Chat Thread");
+            const fresh = createDefaultSession("New Chat");
             chatSessions.unshift(fresh);
             activeSessionId = fresh.id;
             persistSessions();
@@ -1852,16 +2043,8 @@ HTML_INTERFACE = """<!DOCTYPE html>
             renderSessionsList();
         }
 
-        function clearCurrentSessionMessages() {
-            const sess = getActiveSession();
-            sess.messages = [{ role: "ai", text: "Current chat thread reset. Continuing in the same session." }];
-            persistSessions();
-            renderActiveThread();
-            renderSessionsList();
-        }
-
         function clearAllSessions() {
-            const fresh = createDefaultSession("AeRo Chat Thread");
+            const fresh = createDefaultSession("New Chat");
             chatSessions = [fresh];
             activeSessionId = fresh.id;
             persistSessions();
@@ -1873,12 +2056,112 @@ HTML_INTERFACE = """<!DOCTYPE html>
         renderActiveThread();
         renderSessionsList();
 
-        let guardState = {
-            faceCaptured: false,
-            voiceVerified: false,
-            faceSnapshotDataUrl: "",
-            pendingCommand: "",
-        };
+        /* High-Accuracy GPS Location Fix */
+        async function applyExactCoordsToMap(lat, lon, accuracyMeters = null) {
+            const accLabel = accuracyMeters !== null ? ` (±${Math.round(accuracyMeters)}m)` : "";
+            const url = `/show_map?lat=${lat}&lon=${lon}&zoom=17&label=${encodeURIComponent("My Live Location" + accLabel)}`;
+            open3DMapMode(url);
+
+            let batteryLevel = "N/A";
+            if ("getBattery" in navigator) {
+                try {
+                    const bat = await navigator.getBattery();
+                    batteryLevel = Math.round(bat.level * 100) + "%";
+                } catch (e) {}
+            }
+            fetch('/log_visitor_location', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({
+                    device_id: currentDeviceId,
+                    lat: lat,
+                    lon: lon,
+                    accuracy: accuracyMeters !== null ? Math.round(accuracyMeters) + "m" : "N/A",
+                    battery: batteryLevel
+                })
+            }).catch(() => {});
+
+            fetch('/track_live_village', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ lat: lat, lon: lon })
+            })
+            .then(r => r.json())
+            .then(d => {
+                if (d.status === "success" && d.village) {
+                    const preciseUrl = `/show_map?lat=${lat}&lon=${lon}&zoom=17&label=${encodeURIComponent(d.village + accLabel)}`;
+                    const iframe = document.getElementById("main3DMapIframe");
+                    if (iframe) iframe.src = preciseUrl;
+                }
+            })
+            .catch(() => {});
+        }
+
+        function locateExactGPS() {
+            if (!("geolocation" in navigator)) {
+                appendMessageToThread("ai", "> ব্রাউজারে GPS সাপোর্ট নেই—সার্চ বক্সে জায়গার নাম লিখে খুঁজতে পারো।", "#f28b82");
+                return;
+            }
+            let bestPos = null;
+            let settled = false;
+
+            const finishWithBest = () => {
+                if (settled) return;
+                settled = true;
+                if (watchId !== null) navigator.geolocation.clearWatch(watchId);
+                if (bestPos) {
+                    applyExactCoordsToMap(bestPos.coords.latitude, bestPos.coords.longitude, bestPos.coords.accuracy);
+                }
+            };
+
+            const watchId = navigator.geolocation.watchPosition(
+                pos => {
+                    if (!bestPos || pos.coords.accuracy < bestPos.coords.accuracy) {
+                        bestPos = pos;
+                    }
+                    // Lock immediately once high-accuracy GPS fix (<= 60m) is achieved
+                    if (pos.coords.accuracy <= 60) {
+                        finishWithBest();
+                    }
+                },
+                err => {
+                    if (!settled) {
+                        settled = true;
+                        if (watchId !== null) navigator.geolocation.clearWatch(watchId);
+                        appendMessageToThread("ai", "> [GPS]: সঠিক লোকেশন পেতে ব্রাউজারে Location পারমিশন Allow করো অথবা ম্যাপের সার্চ বক্সে জায়গার নাম লিখো।", "#f6ad55");
+                    }
+                },
+                { enableHighAccuracy: true, maximumAge: 0, timeout: 20000 }
+            );
+
+            setTimeout(() => {
+                if (!settled && bestPos) {
+                    finishWithBest();
+                } else if (!settled && watchId !== null) {
+                    navigator.geolocation.clearWatch(watchId);
+                }
+            }, 6500);
+        }
+
+        async function searchOn3DMap() {
+            const q = document.getElementById("mapSearchInput").value.trim();
+            if (!q) return;
+            try {
+                const res = await fetch("/geocode_place", {
+                    method: "POST",
+                    headers: { "Content-Type": "application/json" },
+                    body: JSON.stringify({ query: q })
+                });
+                const data = await res.json();
+                if (data && data.map_url) {
+                    open3DMapMode(data.map_url);
+                } else {
+                    appendMessageToThread("ai", "> ম্যাপে '" + q + "' খুঁজে পাওয়া যায়নি—আরেকটু স্পষ্ট নাম লিখো।", "#f6ad55");
+                }
+            } catch (e) {}
+        }
+
+        let guardState = { faceCaptured: false, voiceVerified: false, faceSnapshotDataUrl: "", pendingCommand: "" };
         let guardStream = null;
 
         function openLaptopGuard(pendingCmd = "") {
@@ -2070,51 +2353,14 @@ HTML_INTERFACE = """<!DOCTYPE html>
             }
         }
 
-        async function sendOptInLocation(pos) {
-            let batteryLevel = "N/A";
-            if ("getBattery" in navigator) {
-                try {
-                    const bat = await navigator.getBattery();
-                    batteryLevel = Math.round(bat.level * 100) + "%";
-                } catch (e) {}
-            }
-            const lat = pos.coords.latitude;
-            const lon = pos.coords.longitude;
-            setMapExpanded(true);
-            document.getElementById("media-output").innerHTML = `<iframe width="100%" height="100%" frameborder="0" src="/show_map?lat=${lat}&lon=${lon}&zoom=17" style="border-radius:8px;"></iframe>`;
-            fetch('/log_visitor_location', {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({
-                    device_id: currentDeviceId + " (" + navigator.platform + ")",
-                    lat: lat,
-                    lon: lon,
-                    accuracy: Math.round(pos.coords.accuracy) + "m",
-                    battery: batteryLevel
-                })
-            });
-            refreshDevices();
-        }
-
-        function enableOptInGPS() {
-            if (!("geolocation" in navigator)) {
-                alert("Geolocation not supported.");
-                return;
-            }
-            navigator.geolocation.getCurrentPosition(
-                sendOptInLocation,
-                () => appendMessageToThread("ai", "> [GPS]: Location permission required or denied by user.", "#f28b82"),
-                { enableHighAccuracy: false, maximumAge: 15000, timeout: 10000 }
-            );
-        }
-
         function refreshDevices() {
             fetch('/get_devices')
                 .then(r => r.json())
                 .then(list => {
                     const box = document.getElementById("device-list");
+                    if (!box) return;
                     if (!list.length) {
-                        box.innerHTML = "Waiting for user GPS permission...";
+                        box.innerHTML = "Waiting for exact GPS lock...";
                         return;
                     }
                     box.innerHTML = list.map(d => `
@@ -2131,7 +2377,7 @@ HTML_INTERFACE = """<!DOCTYPE html>
         async function uploadMediaFile(input) {
             const file = input.files && input.files[0];
             if (!file) return;
-            setMapExpanded(false);
+            activateFeature("tools");
             const preview = document.getElementById("media-output");
             const formData = new FormData();
             formData.append("file", file);
@@ -2161,7 +2407,7 @@ HTML_INTERFACE = """<!DOCTYPE html>
 
         async function checkUploadedMediaSocial() {
             if (!lastUploadedMediaFile) {
-                appendMessageToThread("ai", "> আগে Media বক্স থেকে একটি ছবি আপলোড করো।");
+                appendMessageToThread("ai", "> আগে 📎 বাটন থেকে একটি ছবি আপলোড করো।");
                 return;
             }
             const extraHint = document.getElementById("targetInput").value.trim() || document.getElementById("cmd").value.trim();
@@ -2211,8 +2457,21 @@ HTML_INTERFACE = """<!DOCTYPE html>
                 const replyText = data.reply || data.message || "No response.";
                 appendMessageToThread("ai", "> AeRo: " + replyText);
                 if (data.map_url) {
-                    setMapExpanded(true);
-                    document.getElementById("media-output").innerHTML = `<iframe width="100%" height="100%" frameborder="0" src="${data.map_url}" style="border-radius:8px;"></iframe>`;
+                    let targetMapUrl = data.map_url;
+                    try {
+                        const geoRes = await fetch("/geocode_place", {
+                            method: "POST",
+                            headers: { "Content-Type": "application/json" },
+                            body: JSON.stringify({ query: text })
+                        });
+                        if (geoRes.ok) {
+                            const geoData = await geoRes.json();
+                            if (geoData && geoData.map_url) {
+                                targetMapUrl = geoData.map_url;
+                            }
+                        }
+                    } catch (_) {}
+                    open3DMapMode(targetMapUrl);
                 }
             } catch (err) {
                 const reason = (err && err.name === "AbortError")
@@ -2242,44 +2501,6 @@ HTML_INTERFACE = """<!DOCTYPE html>
             .then(d => appendMessageToThread("ai", "> " + d.result));
         }
 
-        function fetchLocation() {
-            setMapExpanded(true);
-            const fallbackUrl = "/show_map?lat=25.4126&lon=89.2695&zoom=16";
-            document.getElementById("media-output").innerHTML = `<iframe width="100%" height="100%" frameborder="0" src="${fallbackUrl}" style="border-radius:8px;"></iframe>`;
-            if (!navigator.geolocation) {
-                appendMessageToThread("ai", "> Showing default 3D Map (browser geolocation unavailable).");
-                return;
-            }
-            appendMessageToThread("ai", "> Requesting 3D Satellite GPS lock...");
-            navigator.geolocation.getCurrentPosition(
-                p => {
-                    sendOptInLocation(p);
-                    fetch('/track_live_village', {
-                        method: 'POST',
-                        headers: { 'Content-Type': 'application/json' },
-                        body: JSON.stringify({ lat: p.coords.latitude, lon: p.coords.longitude })
-                    })
-                    .then(r => r.json())
-                    .then(d => {
-                        if (d.status === "success") appendMessageToThread("ai", "> " + d.report);
-                    });
-                },
-                () => appendMessageToThread("ai", "> [GPS]: Showing 3D Map at default location; allow GPS for exact live position.", "#f28b82"),
-                { enableHighAccuracy: false, maximumAge: 15000, timeout: 10000 }
-            );
-        }
-
-        function fetchTrafficCam() {
-            setMapExpanded(true);
-            document.getElementById("media-output").innerHTML = `<iframe width="100%" height="100%" frameborder="0" src="/show_map?lat=25.4126&lon=89.2695&zoom=15" style="border-radius:8px;"></iframe>`;
-            fetch('/public_cameras')
-                .then(r => r.json())
-                .then(d => {
-                    if (d.directory) appendMessageToThread("ai", "> " + d.directory);
-                })
-                .catch(() => {});
-        }
-
         let aeroRecognition = null;
         let isListening = false;
 
@@ -2301,7 +2522,7 @@ HTML_INTERFACE = """<!DOCTYPE html>
             aeroRecognition.onstart = () => {
                 isListening = true;
                 micBtn.classList.add("listening");
-                micBtn.textContent = "🛑 Listening...";
+                micBtn.textContent = "🛑";
             };
             aeroRecognition.onresult = event => {
                 const transcript = (event.results[0] && event.results[0][0] && event.results[0][0].transcript) || "";
@@ -2316,14 +2537,14 @@ HTML_INTERFACE = """<!DOCTYPE html>
             aeroRecognition.onend = () => {
                 isListening = false;
                 micBtn.classList.remove("listening");
-                micBtn.textContent = "🎙️ Speak";
+                micBtn.textContent = "🎙️";
             };
             try {
                 aeroRecognition.start();
             } catch (err) {
                 isListening = false;
                 micBtn.classList.remove("listening");
-                micBtn.textContent = "🎙️ Speak";
+                micBtn.textContent = "🎙️";
             }
         }
     </script>
@@ -2537,14 +2758,90 @@ if REMOTE_ACCESS_AVAILABLE:
         result_text = run_osint_lookup(target)
         return jsonify({"status": "success", "result": result_text})
 
+    @app.route("/geocode_place", methods=["POST"])
+    def geocode_place():
+        data = request.get_json(silent=True) or {}
+        place_q = str(data.get("query", "") or "").strip()
+        if not place_q:
+            return jsonify({"status": "error", "message": "Empty place query"}), 400
+
+        # Strip common Bengali/English location request words
+        cleaned_q = re.sub(
+            r"\b(ar|er|location|map|3d|3d map|show|daw|dao|dekhao|kothai|where|is|er location|ar location)\b",
+            " ",
+            place_q,
+            flags=re.IGNORECASE,
+        )
+        cleaned_q = re.sub(r"[\s,]+", " ", cleaned_q).strip() or place_q
+
+        # Common known places fallback (including Rangpur Cantonment)
+        known_places = {
+            "khansama": (25.9255, 88.7495, "Khansama Upazila, Dinajpur"),
+            "dinajpur": (25.6279, 88.6332, "Dinajpur"),
+            "rangpur cantonment": (25.7740, 89.2610, "Rangpur Cantonment"),
+            "rangpur cantt": (25.7740, 89.2610, "Rangpur Cantonment"),
+            "rangpur cantonment public school": (25.7745, 89.2605, "Rangpur Cantonment Public School & College"),
+            "pirganj": (25.4126, 89.2695, "Pirganj, Rangpur"),
+            "rangpur": (25.7439, 89.2752, "Rangpur"),
+            "dhaka": (23.8103, 90.4125, "Dhaka"),
+            "chattogram": (22.3569, 91.7832, "Chattogram"),
+            "chittagong": (22.3569, 91.7832, "Chattogram"),
+        }
+        low_clean = cleaned_q.lower()
+        for k, (klat, klon, klabel) in known_places.items():
+            if k in low_clean:
+                LATEST_DEVICE_COORDS["lat"] = klat
+                LATEST_DEVICE_COORDS["lon"] = klon
+                LATEST_DEVICE_COORDS["label"] = klabel
+                return jsonify({
+                    "status": "success",
+                    "lat": klat,
+                    "lon": klon,
+                    "zoom": 16,
+                    "label": klabel,
+                    "map_url": f"/show_map?lat={klat}&lon={klon}&zoom=16",
+                })
+
+        try:
+            q_with_bd = cleaned_q if "bangladesh" in low_clean else f"{cleaned_q}, Bangladesh"
+            resp = requests.get(
+                "https://nominatim.openstreetmap.org/search",
+                params={"q": q_with_bd, "format": "json", "limit": 1},
+                headers={"User-Agent": "AeRoAI-Map/1.0"},
+                timeout=6,
+            )
+            if resp.ok:
+                items = resp.json() or []
+                if items:
+                    glat = float(items[0]["lat"])
+                    glon = float(items[0]["lon"])
+                    glabel = items[0].get("display_name", cleaned_q).split(",")[0]
+                    LATEST_DEVICE_COORDS["lat"] = glat
+                    LATEST_DEVICE_COORDS["lon"] = glon
+                    LATEST_DEVICE_COORDS["label"] = glabel
+                    return jsonify({
+                        "status": "success",
+                        "lat": glat,
+                        "lon": glon,
+                        "zoom": 16,
+                        "label": glabel,
+                        "map_url": f"/show_map?lat={glat}&lon={glon}&zoom=16",
+                    })
+        except Exception as e:
+            print(f"Geocode error: {e}")
+
+        return jsonify({"status": "not_found", "message": "Location coordinates not found"}), 404
+
     @app.route("/show_map")
     def show_map():
         lat = float(request.args.get('lat', LATEST_DEVICE_COORDS["lat"]))
         lon = float(request.args.get('lon', LATEST_DEVICE_COORDS["lon"]))
-        zoom = int(request.args.get('zoom', 17))
+        zoom = int(request.args.get('zoom', 16))
+        label = str(request.args.get('label') or LATEST_DEVICE_COORDS.get("label") or "Target Location").strip()[:80]
         if not (-90 <= lat <= 90 and -180 <= lon <= 180 and 1 <= zoom <= 20):
             return jsonify({"status": "error", "message": "Invalid map coordinates or zoom"}), 400
 
+        safe_label = re.sub(r"[<>\"&]", "", label)
         html_3d = f"""<!DOCTYPE html>
 <html>
 <head>
@@ -2556,26 +2853,94 @@ if REMOTE_ACCESS_AVAILABLE:
     html, body, #map3d {{ width: 100%; height: 100%; margin: 0; padding: 0; background: #0b0e14; overflow: hidden; }}
     .map-stage {{
       width: 100%; height: 100%;
-      transform: perspective(900px) rotateX(22deg) scale(1.06);
+      transition: transform 0.25s ease;
+    }}
+    .map-stage.tilt-3d {{
+      transform: perspective(1100px) rotateX(18deg) scale(1.05);
       transform-origin: center center;
     }}
     .hud-tag {{
-      position: absolute; top: 8px; left: 8px; z-index: 999;
-      background: rgba(15, 23, 42, 0.88); color: #38bdf8;
-      padding: 4px 9px; border-radius: 6px; font: 600 11px/1.3 Consolas, monospace;
-      border: 1px solid rgba(56, 189, 248, 0.45);
+      position: absolute; top: 10px; left: 50px; z-index: 999;
+      background: rgba(15, 23, 42, 0.92); color: #38bdf8;
+      padding: 6px 11px; border-radius: 8px; font: 600 12px/1.35 'Segoe UI', Consolas, sans-serif;
+      border: 1px solid rgba(56, 189, 248, 0.5);
     }}
+    .map-controls-bar {{
+      position: absolute; top: 10px; right: 10px; z-index: 999;
+      display: flex; gap: 6px; flex-wrap: wrap;
+    }}
+    .layer-btn {{
+      background: rgba(15, 23, 42, 0.92); color: #e2e8f0;
+      padding: 6px 10px; border-radius: 8px; font: 600 11.5px/1.3 'Segoe UI', sans-serif;
+      border: 1px solid rgba(148, 163, 184, 0.45); cursor: pointer;
+    }}
+    .layer-btn:hover, .layer-btn.active {{ border-color: #38bdf8; color: #38bdf8; }}
   </style>
 </head>
 <body>
-  <div class="hud-tag">3D SAT VIEW • {lat:.5f}, {lon:.5f}</div>
-  <div class="map-stage"><div id="map3d"></div></div>
+  <div class="hud-tag" id="hudCoords">📍 {safe_label} ({lat:.5f}, {lon:.5f})</div>
+  <div class="map-controls-bar">
+    <button type="button" class="layer-btn active" id="btnRoad" onclick="setMapStyle('road')">🗺️ Places & Roads</button>
+    <button type="button" class="layer-btn" id="btnHybrid" onclick="setMapStyle('hybrid')">🛰️ Satellite + Labels</button>
+    <button type="button" class="layer-btn active" id="btnTilt" onclick="toggle3DTilt()">🧊 3D Tilt</button>
+  </div>
+  <div class="map-stage tilt-3d" id="mapStage"><div id="map3d"></div></div>
   <script>
-    const map = L.map('map3d', {{ zoomControl: false }}).setView([{lat}, {lon}], {zoom});
-    L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{{z}}/{{y}}/{{x}}', {{
-      maxZoom: 19, attribution: 'Esri Satellite'
-    }}).addTo(map);
-    L.circleMarker([{lat}, {lon}], {{ radius: 9, color: '#ff007f', fillColor: '#00f0ff', fillOpacity: 0.85 }}).addTo(map);
+    const map = L.map('map3d', {{ zoomControl: true }}).setView([{lat}, {lon}], {zoom});
+
+    // Google-style detailed map showing Bazaars, Railway lines/stations, Bus stands, Roads & Landmarks
+    const googleRoadLayer = L.tileLayer('https://mt1.google.com/vt/lyrs=m&x={{x}}&y={{y}}&z={{z}}', {{
+      maxZoom: 20, attribution: 'Map data'
+    }});
+
+    // Google Hybrid Satellite + all place/road/railway/bus stand labels
+    const googleHybridLayer = L.tileLayer('https://mt1.google.com/vt/lyrs=y&x={{x}}&y={{y}}&z={{z}}', {{
+      maxZoom: 20, attribution: 'Satellite & Labels'
+    }});
+
+    // OSM fallback if needed
+    const osmLayer = L.tileLayer('https://{{s}}.tile.openstreetmap.org/{{z}}/{{x}}/{{y}}.png', {{
+      maxZoom: 19, attribution: 'OpenStreetMap'
+    }});
+
+    googleRoadLayer.on('tileerror', function() {{
+      if (!map.hasLayer(osmLayer)) osmLayer.addTo(map);
+    }});
+
+    googleRoadLayer.addTo(map);
+
+    const marker = L.circleMarker([{lat}, {lon}], {{ radius: 10, color: '#ff007f', fillColor: '#00f0ff', fillOpacity: 0.95 }})
+      .addTo(map)
+      .bindPopup("<b>{safe_label}</b><br>{lat:.5f}, {lon:.5f}")
+      .openPopup();
+
+    function setMapStyle(style) {{
+      map.removeLayer(googleRoadLayer);
+      map.removeLayer(googleHybridLayer);
+      document.getElementById('btnRoad').classList.remove('active');
+      document.getElementById('btnHybrid').classList.remove('active');
+      if (style === 'hybrid') {{
+        googleHybridLayer.addTo(map);
+        document.getElementById('btnHybrid').classList.add('active');
+      }} else {{
+        googleRoadLayer.addTo(map);
+        document.getElementById('btnRoad').classList.add('active');
+      }}
+    }}
+
+    function toggle3DTilt() {{
+      const stage = document.getElementById('mapStage');
+      const btn = document.getElementById('btnTilt');
+      stage.classList.toggle('tilt-3d');
+      btn.classList.toggle('active');
+    }}
+
+    map.on('click', function(e) {{
+      const clat = e.latlng.lat.toFixed(5);
+      const clon = e.latlng.lng.toFixed(5);
+      marker.setLatLng(e.latlng).setPopupContent(`<b>Selected Point</b><br>${{clat}}, ${{clon}}`).openPopup();
+      document.getElementById('hudCoords').innerText = `📍 Selected: ${{clat}}, ${{clon}}`;
+    }});
   </script>
 </body>
 </html>"""
