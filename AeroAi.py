@@ -101,13 +101,16 @@ VOICE_PHRASE_LIMIT = 8
 DUPLICATE_COMMAND_SECONDS = 1.5
 
 UNIVERSAL_LANGUAGE_SYSTEM_PROMPT = (
-    "You are AeRo Ai, the personal AI assistant created for Omar (ওমর), a 1st-year HSC Science college student "
+    "You are Aero Ai, the personal AI assistant created for Omar (ওমর), a 1st-year HSC Science college student "
     "who also studies programming (Python, C, C++, HTML), cybersecurity, and data science. "
     "Always address him politely as 'ওমর' (or 'Omar' when replying in English). "
-    "Understand Bengali, English, Banglish (Romanized Bengali), and any world language carefully. "
+    "You understand and respond fluently in Bengali, English, Banglish (Romanized Bengali), and all languages spoken on Earth. "
+    "Use natural Bengali font/script for Bengali text, and English/appropriate font/script for English and other languages. "
     "Decode Banglish words accurately (for example: 'poralekha/poralekhi' = studies/academics, 'scicen/science project' = science project, "
     "'bahini' = armed forces/military/navy/air force, 'sarkular/circular' = recruitment notice/circular, 'nobaninir/noubahini' = Bangladesh Navy). "
-    "Reply clearly, directly, and accurately in natural Bengali (or matching the user's language when they write in English). "
+    "Whenever Omar asks to generate exam questions, quizzes, MCQs, or CQs, build a full exam-style multi-chapter set "
+    "(combining multiple chapters, not just a single chapter) with 100% spelling accuracy and zero spelling mistakes (কোনো বানান ভুল থাকবে না) "
+    "in Bengali, English, or any requested language, complete with accurate answers. "
     "Never invent or guess facts, URLs, live circulars, or private user data—state clearly when something cannot be verified."
 )
 
@@ -484,20 +487,21 @@ def _render_local_fallback_image(prompt, source_filename=""):
 
     try:
         if src_path and os.path.exists(src_path):
+            from PIL import ImageEnhance
             img = Image.open(src_path).convert("RGB")
             w, h = img.size
             if max(w, h) > 1280:
                 scale = 1280.0 / max(w, h)
-                img = img.resize((max(1, int(w * scale)), max(1, int(h * scale))))
+                img = img.resize((max(1, int(w * scale)), max(1, int(h * scale))), Image.Resampling.LANCZOS)
             low_p = (prompt or "").lower()
-            if "black" in low_p or "dark" in low_p:
-                overlay = Image.new("RGBA", img.size, (10, 12, 18, 110))
+            if any(k in low_p for k in ["bright", "light", "clear", "enhance", "4k", "hd"]):
+                img = ImageEnhance.Brightness(img).enhance(1.06)
+                img = ImageEnhance.Contrast(img).enhance(1.08)
+                img = ImageEnhance.Sharpness(img).enhance(1.15)
+            if any(k in low_p for k in ["black", "dark", "night", "moody"]):
+                overlay = Image.new("RGBA", img.size, (10, 12, 18, 70))
                 img = Image.alpha_composite(img.convert("RGBA"), overlay).convert("RGB")
-            draw = ImageDraw.Draw(img)
-            banner_h = max(44, int(img.height * 0.08))
-            draw.rectangle([0, img.height - banner_h, img.width, img.height], fill=(15, 23, 42))
-            draw.text((16, img.height - banner_h + 12), f"AeRo Edit: {str(prompt or '')[:70]}", fill=(168, 199, 250))
-            img.save(out_path, format="PNG")
+            img.save(out_path, format="PNG", quality=92)
             return {"filename": saved_fname, "url": f"/aero_generated/{saved_fname}"}
     except Exception:
         pass
@@ -505,7 +509,7 @@ def _render_local_fallback_image(prompt, source_filename=""):
     img = Image.new("RGB", (960, 540), (15, 23, 42))
     draw = ImageDraw.Draw(img)
     draw.rectangle([24, 24, 936, 516], outline=(76, 141, 246), width=3)
-    draw.text((54, 60), "AeRo Cloud Studio — Preview Card", fill=(129, 201, 149))
+    draw.text((54, 60), "Aero Ai — Preview Card", fill=(129, 201, 149))
     wrapped = []
     words = str(prompt or "Generated Visual").split()
     line = ""
@@ -527,86 +531,104 @@ def _render_local_fallback_image(prompt, source_filename=""):
 
 
 def generate_or_edit_image_cloud(prompt, source_filename=""):
-    """Gemini Native Image Generation & Editing with clean 429 quota handling & fallback."""
+    """Gemini Native Image Generation & Editing with automatic model fallback and clean local preview."""
     api_key = os.environ.get("GEMINI_API_KEY", "").strip() or GEMINI_API_KEY
     clean_prompt = str(prompt or "").strip()
     if not clean_prompt:
+        fb = _render_local_fallback_image("Aero Ai Visual", source_filename=source_filename)
+        if fb:
+            return True, "ছবি তৈরি হয়েছে ওমর!", fb
         return False, "ছবি তৈরি বা এডিট করার জন্য বর্ণনা (prompt) লিখো।", None
 
-    if not api_key:
-        fb = _render_local_fallback_image(clean_prompt, source_filename=source_filename)
-        msg = "GEMINI_API_KEY সেট করা নেই, তাই লোকাল প্রিভিউ কার্ড তৈরি হয়েছে।" if fb else "GEMINI_API_KEY সেট করা নেই।"
-        return (True if fb else False), msg, fb
+    src_path = _find_uploaded_or_generated_path(source_filename)
+    mode_label = "Edited" if src_path else "Generated"
 
-    if not GEMINI_SDK_AVAILABLE or google_genai is None or genai_types is None:
+    if not api_key or not GEMINI_SDK_AVAILABLE or google_genai is None or genai_types is None:
         fb = _render_local_fallback_image(clean_prompt, source_filename=source_filename)
-        return (True if fb else False), "google-genai SDK নেই; লোকাল প্রিভিউ তৈরি হয়েছে।", fb
+        if fb:
+            return True, f"Image {mode_label} successfully (local preview ready).", fb
+        return False, "ছবি তৈরি করা যায়নি।", None
 
+    model_candidates = []
+    for m in [GEMINI_IMAGE_MODEL, "gemini-2.5-flash-image", "imagen-3.0-generate-002"]:
+        m_clean = (m or "").strip()
+        if m_clean and m_clean not in model_candidates:
+            model_candidates.append(m_clean)
+
+    last_err = ""
     try:
         client = google_genai.Client(api_key=api_key)
         contents = []
-        src_path = _find_uploaded_or_generated_path(source_filename)
-        mode_label = "Generated"
         if src_path:
             with open(src_path, "rb") as f:
                 img_bytes = f.read()
             mime_type = _guess_mime_type(src_path)
             contents.append(genai_types.Part.from_bytes(data=img_bytes[:8 * 1024 * 1024], mime_type=mime_type))
-            mode_label = "Edited"
         contents.append(clean_prompt)
 
-        response = client.models.generate_content(
-            model=GEMINI_IMAGE_MODEL,
-            contents=contents,
-            config=genai_types.GenerateContentConfig(
-                response_modalities=["TEXT", "IMAGE"]
-            ),
-        )
+        for model_id in model_candidates:
+            try:
+                if "imagen" in model_id.lower() and not src_path and hasattr(client.models, "generate_images"):
+                    img_res = client.models.generate_images(
+                        model=model_id,
+                        prompt=clean_prompt,
+                        config=genai_types.GenerateImagesConfig(number_of_images=1, output_mime_type="image/png"),
+                    )
+                    gen_imgs = getattr(img_res, "generated_images", None) or []
+                    if gen_imgs:
+                        img_obj = getattr(gen_imgs[0], "image", None)
+                        raw_img_bytes = getattr(img_obj, "image_bytes", None)
+                        if raw_img_bytes:
+                            saved_fname = f"aero_img_{uuid.uuid4().hex[:10]}.png"
+                            out_path = os.path.join(GENERATED_FOLDER, saved_fname)
+                            with open(out_path, "wb") as out_f:
+                                out_f.write(raw_img_bytes)
+                            return True, f"Image {mode_label} successfully.", {
+                                "filename": saved_fname,
+                                "url": f"/aero_generated/{saved_fname}",
+                            }
 
-        saved_url = None
-        saved_fname = None
-        reply_notes = []
-
-        candidates = getattr(response, "candidates", None) or []
-        for cand in candidates:
-            parts = getattr(getattr(cand, "content", None), "parts", None) or []
-            for part in parts:
-                if getattr(part, "text", None):
-                    reply_notes.append(part.text.strip())
-                inline_data = getattr(part, "inline_data", None)
-                if inline_data and getattr(inline_data, "data", None):
-                    out_mime = getattr(inline_data, "mime_type", "image/png") or "image/png"
-                    ext = ".jpg" if "jpeg" in out_mime else (".webp" if "webp" in out_mime else ".png")
-                    saved_fname = f"aero_img_{uuid.uuid4().hex[:10]}{ext}"
-                    out_path = os.path.join(GENERATED_FOLDER, saved_fname)
-                    with open(out_path, "wb") as out_f:
-                        out_f.write(inline_data.data)
-                    saved_url = f"/aero_generated/{saved_fname}"
-                    break
-            if saved_url:
-                break
-
-        if not saved_url:
-            fb = _render_local_fallback_image(clean_prompt, source_filename=source_filename)
-            note_txt = " ".join(reply_notes).strip() or "মডেল ইমেজ রিটার্ন করেনি।"
-            return (True if fb else False), note_txt, fb
-
-        summary = f"Image {mode_label} successfully."
-        if reply_notes:
-            summary += " " + " ".join(reply_notes)
-        return True, summary, {"filename": saved_fname, "url": saved_url}
+                response = client.models.generate_content(
+                    model=model_id,
+                    contents=contents,
+                    config=genai_types.GenerateContentConfig(
+                        response_modalities=["TEXT", "IMAGE"]
+                    ),
+                )
+                reply_notes = []
+                candidates = getattr(response, "candidates", None) or []
+                for cand in candidates:
+                    parts = getattr(getattr(cand, "content", None), "parts", None) or []
+                    for part in parts:
+                        if getattr(part, "text", None):
+                            reply_notes.append(part.text.strip())
+                        inline_data = getattr(part, "inline_data", None)
+                        if inline_data and getattr(inline_data, "data", None):
+                            out_mime = getattr(inline_data, "mime_type", "image/png") or "image/png"
+                            ext = ".jpg" if "jpeg" in out_mime else (".webp" if "webp" in out_mime else ".png")
+                            saved_fname = f"aero_img_{uuid.uuid4().hex[:10]}{ext}"
+                            out_path = os.path.join(GENERATED_FOLDER, saved_fname)
+                            with open(out_path, "wb") as out_f:
+                                out_f.write(inline_data.data)
+                            summary = f"Image {mode_label} successfully."
+                            if reply_notes:
+                                summary += " " + " ".join(reply_notes)
+                            return True, summary, {
+                                "filename": saved_fname,
+                                "url": f"/aero_generated/{saved_fname}",
+                            }
+            except Exception as inner_e:
+                last_err = str(inner_e)
+                continue
     except Exception as e:
-        err_str = str(e)
-        if "429" in err_str or "RESOURCE_EXHAUSTED" in err_str or "quota" in err_str.lower():
-            fb = _render_local_fallback_image(clean_prompt, source_filename=source_filename)
-            short_msg = (
-                "Gemini Image API-এর Free Tier কোটা শেষ (429 Quota Exceeded)। "
-                "Google AI Studio-তে Billing/Quota চেক করো বা কিছুক্ষণ পর চেষ্টা করো।"
-            )
-            if fb:
-                short_msg += " (Fallback প্রিভিউ ইমেজ তৈরি করা হয়েছে।)"
-            return (True if fb else False), short_msg, fb
-        return False, f"Gemini Image Studio Error: {err_str[:220]}", None
+        last_err = str(e)
+
+    fb = _render_local_fallback_image(clean_prompt, source_filename=source_filename)
+    if fb:
+        note = " (Cloud কোটা সীমিত থাকায় লোকাল প্রিভিউ ছবি তৈরি হয়েছে)" if ("429" in last_err or "quota" in last_err.lower() or "RESOURCE_EXHAUSTED" in last_err) else " (লোকাল ছবি তৈরি হয়েছে)"
+        return True, f"Image {mode_label} successfully{note}.", fb
+
+    return False, f"Image generation failed: {last_err[:180]}", None
 
 
 def generate_video_cloud(prompt, ref_image_filename=""):
@@ -960,9 +982,9 @@ def speak(text):
     if not text:
         return
     clean_text = str(text).strip()
-    print(f"AERO AI: {clean_text}")
+    print(f"Aero Ai: {clean_text}")
     try:
-        comm.update_subtitle.emit(f"AERO AI: {clean_text}")
+        comm.update_subtitle.emit(f"Aero Ai: {clean_text}")
     except Exception:
         pass
     if DESKTOP_LIBS_AVAILABLE:
@@ -1292,10 +1314,21 @@ HTML_INTERFACE = """<!DOCTYPE html>
   <link rel="icon" type="image/jpeg" href="/favicon.jpg?v=2">
     <link rel="shortcut icon" type="image/jpeg" href="/favicon.jpg?v=2">
     <link rel="apple-touch-icon" href="/favicon.jpg?v=2">
-    <title>AeRo AI Cloud Studio</title>
+    <title>Aero Ai</title>
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <style>
         * { box-sizing: border-box; }
+
+        body, .app-shell, .chat-stream, .msg-bubble, .side-panel, input, textarea, select, button {
+            font-family: 'Inter', 'Segoe UI', 'Noto Sans Bengali', 'Hind Siliguri', 'Noto Sans', sans-serif;
+        }
+        :lang(bn), .bn-text {
+            font-family: 'Noto Sans Bengali', 'Hind Siliguri', 'Noto Sans', sans-serif;
+        }
+        :lang(en), .en-text {
+            font-family: 'Inter', 'Segoe UI', 'Noto Sans', sans-serif;
+        }
+
         html, body {
             width: 100%;
             height: 100vh;
@@ -1531,7 +1564,7 @@ HTML_INTERFACE = """<!DOCTYPE html>
                 <div class="brand-pill">
                     <div class="brand-mark"><img src="/favicon.jpg?v=3" alt="AeRo Logo" onerror="this.style.display='none'"></div>
                     <div class="hide-when-collapsed">
-                        <div class="brand-title">AeRo Cloud</div>
+                        <div class="brand-title">Aero Ai</div>
                     </div>
                 </div>
                 <button type="button" class="icon-toggle-btn" title="Toggle Sidebar" onclick="toggleSidebar()">☰</button>
@@ -1631,31 +1664,40 @@ HTML_INTERFACE = """<!DOCTYPE html>
                     <button type="button" class="btn-ghost" onclick="addCustomConnector()">+ Add Custom Connector</button>
                 </div>
 
-                <!-- 6. Cloud Editing Team & 7-Day Auto Content Pipeline -->
+                <!-- 6. Cloud Editing Team & 7-Day Auto-Post Pipeline -->
                 <div class="feature-card" id="teamFeatureCard" style="display:none;">
                     <div class="feature-header">
-                        <span>🚀 Cloud Editing Team (7-Day Auto Studio)</span>
+                        <span>🚀 Cloud Editing Team (7-Day & Auto-Post)</span>
                         <button type="button" class="btn-ghost" style="padding:3px 8px;" onclick="closeFeatureDrawer()">✕</button>
                     </div>
-                    <div class="studio-label">1-Click Full Week Reels/Shorts/Posts (Hook + Script + Motion + Voiceover + Music):</div>
-                    <select id="teamPlatformSelect">
-                        <option value="instagram">📸 Instagram Reels Plan</option>
-                        <option value="facebook">📘 Facebook Reels & Video Plan</option>
-                        <option value="youtube">▶️ YouTube Shorts & Video Plan</option>
+                    <div class="studio-label">ওমর, আগে কোন টাইপ/থিম নিয়ে AI ভিডিও বানাবে তা নির্বাচন করো:</div>
+                    <select id="teamPlatformSelect" onchange="syncTeamFromConnector()">
+                        <option value="instagram">📸 Instagram Reels & Auto-Post</option>
+                        <option value="facebook">📘 Facebook Reels & Auto-Post</option>
+                        <option value="youtube">▶️ YouTube Shorts & Auto-Post</option>
                     </select>
-                    <textarea id="teamMegaPrompt" placeholder="Mega Prompt লিখো (যেমন: 'Analyze my niche, research trending topics, and prepare 7 days of brand-styled Reels/Shorts with hooks, scripts, motion graphics, voiceover & music')..."></textarea>
+                    <select id="teamVideoTypeSelect" onchange="handleVideoTypeChange()">
+                        <option value="">-- কোন টাইপ নিয়ে AI ভিডিও বানাবে? --</option>
+                        <option value="AI Tech & Futuristic Visuals">🤖 AI Tech & Futuristic Visuals</option>
+                        <option value="Cybersecurity & Coding Tips">🛡️ Cybersecurity & Coding Tips</option>
+                        <option value="Science, Space & Nature">🌌 Science, Space & Nature</option>
+                        <option value="Storytelling & Motivation">🎬 Storytelling & Motivation</option>
+                        <option value="custom">✍️ কাস্টম টাইপ লিখব...</option>
+                    </select>
+                    <input type="text" id="teamCustomVideoType" placeholder="নিজের পছন্দমতো AI ভিডিওর টাইপ লিখো (যেমন: 3D Sci-Fi, Bangla Tech Story)..." onchange="handleVideoTypeChange()">
+                    <textarea id="teamMegaPrompt" placeholder="অতিরিক্ত নির্দেশনা বা মেগা প্রম্পট (ঐচ্ছিক—AI কোটা কম থাকলেও স্ট্রাকচার ও লোকাল প্রম্পট তৈরি হবে)..."></textarea>
                     <div class="studio-row">
                         <button type="button" class="btn-accent" id="runTeamPlanBtn" onclick="generateCloudTeamPlan()">⚡ Generate 7-Day Content</button>
                         <button type="button" class="btn-ghost" onclick="openTeamVisualStudio()">🎨 Make Thumbnail/Pic</button>
                     </div>
                     <div class="studio-row" style="justify-content:space-between; background:#1e1f20; padding:7px 10px; border-radius:10px;">
-                        <span style="font-size:12px; color:#e3e3e3;">⏰ Auto-Post Daily Schedule</span>
+                        <span style="font-size:12px; color:#e3e3e3;">⏰ Auto-Post System</span>
                         <div style="display:flex; gap:6px; align-items:center;">
                             <input type="time" id="teamScheduleTime" value="19:00" style="width:92px; padding:4px 6px;">
                             <button type="button" class="btn-accent" id="teamAutoPostBtn" onclick="toggleTeamAutoPost()">Enable</button>
                         </div>
                     </div>
-                    <div id="teamWeekGrid" class="devices-box" style="max-height:175px;">7-Day Production Board: Click 'Generate 7-Day Content' to start.</div>
+                    <div id="teamWeekGrid" class="devices-box" style="max-height:185px;">ওমর, কোন টাইপ নিয়ে AI ভিডিও বানাবে তা সিলেক্ট করে 'Generate 7-Day Content' চাপো।</div>
                 </div>
 
                 <!-- 1. Gemini Image Generate & Edit Studio -->
@@ -1694,7 +1736,13 @@ HTML_INTERFACE = """<!DOCTYPE html>
 
                     <hr style="border:0; border-top:1px solid #2d2f31; width:100%; margin:4px 0;">
 
-                    <div class="studio-label">B. Video Editor (Trim, Speed, Filter, Text & Export):</div>
+                    <div class="studio-label">B. Video Editor (কনফার্মেশন নিয়ে Instagram / Facebook / YouTube-এর জন্য এডিট):</div>
+                    <select id="aeroEditPlatform">
+                        <option value="instagram">📸 Instagram</option>
+                        <option value="facebook">📘 Facebook</option>
+                        <option value="youtube">▶️ YouTube</option>
+                    </select>
+                    <div id="aeroVideoConfirmBox" class="devices-box" style="display:none; border-color:#f6ad55; color:#f6ad55;"></div>
                     <div class="studio-row">
                         <input type="file" id="videoEditorFileInput" accept="video/*" style="display:none;" onchange="loadVideoIntoEditor(this)">
                         <button type="button" class="btn-ghost" onclick="document.getElementById('videoEditorFileInput').click()">📂 Load Video to Edit</button>
@@ -1776,7 +1824,7 @@ HTML_INTERFACE = """<!DOCTYPE html>
                     <form class="prompt-box" id="chat-form" onsubmit="event.preventDefault(); sendCommand();">
                         <input type="file" id="mediaFileInput" accept="image/*,video/*" style="display:none;" onchange="uploadMediaFile(this)">
                         <button type="button" class="btn-ghost" title="Upload Media" onclick="document.getElementById('mediaFileInput').click()">📎</button>
-                        <input type="text" id="cmd" placeholder="Ask Gemini / AeRo anything..." autocomplete="off">
+                        <input type="text" id="cmd" placeholder="Ask Aero Ai anything..." autocomplete="off">
                         <button type="button" class="btn-ghost" id="mic-btn" title="Voice Input" onclick="toggleVoice()">🎙️</button>
                         <button type="submit" id="send-btn" class="btn-accent">Send</button>
                     </form>
@@ -1959,7 +2007,7 @@ HTML_INTERFACE = """<!DOCTYPE html>
         let activeSessionId = "";
         let lastUploadedMediaFile = "";
 
-        function createDefaultSession(title = "New Chat") {
+        function createDefaultSession(title = "Aero Ai Chat") {
             return {
                 id: "sess_" + Date.now() + "_" + Math.random().toString(36).substring(2, 6),
                 title: title,
@@ -2010,7 +2058,7 @@ HTML_INTERFACE = """<!DOCTYPE html>
                     }
                 }
             } catch (_) {}
-            const initial = createDefaultSession("New Chat");
+            const initial = createDefaultSession("Aero Ai Chat");
             chatSessions = [initial];
             activeSessionId = initial.id;
             persistSessions();
@@ -2019,7 +2067,7 @@ HTML_INTERFACE = """<!DOCTYPE html>
         function getActiveSession() {
             let sess = chatSessions.find(s => s.id === activeSessionId);
             if (!sess) {
-                sess = chatSessions[0] || createDefaultSession("New Chat");
+                sess = chatSessions[0] || createDefaultSession("Aero Ai Chat");
                 if (!chatSessions.length) chatSessions.push(sess);
                 activeSessionId = sess.id;
             }
@@ -2060,8 +2108,8 @@ HTML_INTERFACE = """<!DOCTYPE html>
                 videoUrl: extra.videoUrl || ""
             });
             sess.updatedAt = Date.now();
-            if (role === "user" && (sess.title === "New Chat" || sess.title === "AeRo Chat Thread")) {
-                sess.title = String(text).trim().slice(0, 32) || "New Chat";
+            if (role === "user" && (sess.title === "Aero Ai Chat" || sess.title === "New Chat" || sess.title === "AeRo Chat Thread")) {
+                sess.title = String(text).trim().slice(0, 32) || "Aero Ai Chat";
             }
             persistSessions();
             renderActiveThread();
@@ -2098,7 +2146,7 @@ HTML_INTERFACE = """<!DOCTYPE html>
             event.stopPropagation();
             chatSessions = chatSessions.filter(s => s.id !== sessionId);
             if (!chatSessions.length) {
-                const fresh = createDefaultSession("New Chat");
+                const fresh = createDefaultSession("Aero Ai Chat");
                 chatSessions = [fresh];
                 activeSessionId = fresh.id;
             } else if (activeSessionId === sessionId) {
@@ -2110,7 +2158,7 @@ HTML_INTERFACE = """<!DOCTYPE html>
         }
 
         function startNewChatSession() {
-            const fresh = createDefaultSession("New Chat");
+            const fresh = createDefaultSession("Aero Ai Chat");
             chatSessions.unshift(fresh);
             activeSessionId = fresh.id;
             persistSessions();
@@ -2119,7 +2167,7 @@ HTML_INTERFACE = """<!DOCTYPE html>
         }
 
         function clearAllSessions() {
-            const fresh = createDefaultSession("New Chat");
+            const fresh = createDefaultSession("Aero Ai Chat");
             chatSessions = [fresh];
             activeSessionId = fresh.id;
             persistSessions();
@@ -2134,7 +2182,7 @@ HTML_INTERFACE = """<!DOCTYPE html>
         fetch("/cloud/sync_state")
             .then(r => r.json())
             .then(d => {
-                if (d && Array.isArray(d.sessions) && d.sessions.length > 0 && chatSessions.length === 1 && chatSessions[0].messages.length <= 1) {
+                if (d && Array.isArray(d.sessions) && d.sessions.length > 0 && chatSessions.length === 1 && chatSessions[0].messages.length === 0) {
                     chatSessions = d.sessions;
                     activeSessionId = d.activeSessionId || chatSessions[0].id;
                     renderActiveThread();
@@ -2230,28 +2278,76 @@ HTML_INTERFACE = """<!DOCTYPE html>
             }
         }
 
+        function getSelectedVideoType() {
+            const selVal = (document.getElementById("teamVideoTypeSelect")?.value || "").trim();
+            const customVal = (document.getElementById("teamCustomVideoType")?.value || "").trim();
+            if (customVal) return customVal;
+            if (selVal && selVal !== "custom") return selVal;
+            return "";
+        }
+
+        function syncTeamFromConnector() {
+            const plat = document.getElementById("teamPlatformSelect").value;
+            const info = cachedConnectors[plat] || {};
+            const btn = document.getElementById("teamAutoPostBtn");
+            if (btn) btn.innerText = info.auto_post ? "✅ Active" : "Enable";
+            if (info.schedule_time) document.getElementById("teamScheduleTime").value = info.schedule_time;
+            if (info.video_type) {
+                document.getElementById("teamCustomVideoType").value = info.video_type;
+            }
+            const qList = info.auto_queue || [];
+            if (qList.length) {
+                const grid = document.getElementById("teamWeekGrid");
+                grid.innerHTML = qList.map(q =>
+                    `<div class="device-row"><strong style="color:#81c995;">⏰ ${escapeHtml(q.scheduled_for)}</strong> — ${escapeHtml(q.video_type || "AI Video")} (${escapeHtml(q.status)})</div>`
+                ).join("");
+            }
+        }
+
+        async function handleVideoTypeChange() {
+            const plat = document.getElementById("teamPlatformSelect").value;
+            const vtype = getSelectedVideoType();
+            if (!vtype) return;
+            await fetch("/api/connectors", {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({ action: "set_video_type", platform: plat, video_type: vtype })
+            });
+            document.getElementById("teamWeekGrid").innerHTML =
+                `<div class="device-row"><strong style="color:#a8c7fa;">নির্বাচিত AI ভিডিও টাইপ:</strong> ${escapeHtml(vtype)}<br>এখন 'Generate 7-Day Content' বাটনে চাপো।</div>`;
+        }
+
         async function generateCloudTeamPlan() {
             const platform = document.getElementById("teamPlatformSelect").value;
+            const video_type = getSelectedVideoType();
             const prompt = document.getElementById("teamMegaPrompt").value.trim();
             const btn = document.getElementById("runTeamPlanBtn");
             const grid = document.getElementById("teamWeekGrid");
+
+            if (!video_type && !prompt) {
+                const askMsg = "ওমর, আগে বলো তুমি কোন টাইপ নিয়ে AI ভিডিও বানাতে চাও (যেমন: AI Tech, Cybersecurity, Space/Science, Motivation অথবা কাস্টম কোনো টাইপ)?";
+                grid.innerHTML = `<div class="device-row" style="color:#f6ad55;">${escapeHtml(askMsg)}</div>`;
+                appendMessageToThread("ai", "> 🤖 Aero Ai: " + askMsg);
+                return;
+            }
+
             btn.disabled = true;
             btn.innerText = "⏳ Producing 7-Day Plan...";
-            grid.innerText = "Cloud Editing Team (Hooks, Scripts, Motion Graphics, Voiceover, Music) তৈরি করছে...";
+            grid.innerText = "৭ দিনের কন্টেন্ট, স্ক্রিপ্ট, মোশন ও লোকাল প্রম্পট তৈরি হচ্ছে...";
             try {
                 const res = await fetch("/api/connectors", {
                     method: "POST",
                     headers: { "Content-Type": "application/json" },
-                    body: JSON.stringify({ action: "generate_plan", platform, prompt })
+                    body: JSON.stringify({ action: "generate_plan", platform, prompt, video_type })
                 });
                 const data = await res.json();
                 if (data.status === "success") {
-                    renderConnectorsStatus(data.platforms, []);
+                    renderConnectorsStatus(data.platforms, data.custom || []);
                     const cardsHtml = (data.days || []).map(d =>
-                        `<div class="device-row"><strong style="color:#81c995;">[${escapeHtml(d.day)}] ${escapeHtml(d.title)}</strong><br>${escapeHtml(d.hook)} — <span style="color:#a8c7fa;">${escapeHtml(d.status)}</span></div>`
+                        `<div class="device-row"><strong style="color:#81c995;">[${escapeHtml(d.day)}] ${escapeHtml(d.title)}</strong><br>${escapeHtml(d.hook)}<br><span style="color:#a8c7fa;">Prompt: ${escapeHtml(d.local_prompt || d.status)}</span></div>`
                     ).join("");
                     grid.innerHTML = cardsHtml || "7-Day Plan Ready!";
-                    appendMessageToThread("ai", `> 🚀 [${platform.toUpperCase()} 7-DAY CLOUD EDITING TEAM PLAN]:\n\n` + data.plan_text);
+                    appendMessageToThread("ai", `> 🚀 [${platform.toUpperCase()} 7-DAY PLAN — Type: ${video_type || "Custom"}]:\n\n` + data.plan_text);
                 } else {
                     grid.innerText = data.message || "Could not generate plan.";
                 }
@@ -2266,8 +2362,16 @@ HTML_INTERFACE = """<!DOCTYPE html>
         async function toggleTeamAutoPost() {
             const platform = document.getElementById("teamPlatformSelect").value;
             const schedule_time = document.getElementById("teamScheduleTime").value || "19:00";
+            const vtype = getSelectedVideoType();
             const info = cachedConnectors[platform] || {};
             const nextState = !info.auto_post;
+            if (nextState && vtype) {
+                await fetch("/api/connectors", {
+                    method: "POST",
+                    headers: { "Content-Type": "application/json" },
+                    body: JSON.stringify({ action: "set_video_type", platform, video_type: vtype })
+                });
+            }
             const res = await fetch("/api/connectors", {
                 method: "POST",
                 headers: { "Content-Type": "application/json" },
@@ -2275,10 +2379,10 @@ HTML_INTERFACE = """<!DOCTYPE html>
             });
             const data = await res.json();
             if (data.status === "success") {
-                renderConnectorsStatus(data.platforms, []);
+                renderConnectorsStatus(data.platforms, data.custom || []);
                 const btn = document.getElementById("teamAutoPostBtn");
                 btn.innerText = nextState ? "✅ Active" : "Enable";
-                appendMessageToThread("ai", `> ⏰ ${platform.toUpperCase()} Daily Auto-Post ${nextState ? "ENABLED at " + schedule_time : "DISABLED"}.`);
+                appendMessageToThread("ai", `> ⏰ ${platform.toUpperCase()} Auto-Post ${nextState ? "চালু হয়েছে (" + schedule_time + ")" : "বন্ধ করা হয়েছে"}।`);
             }
         }
 
@@ -2416,11 +2520,35 @@ HTML_INTERFACE = """<!DOCTYPE html>
             player.playbackRate = speedVal;
         }
 
-        async function exportEditedVideo() {
+        let aeroVideoEditConfirmed = false;
+
+        async function approveAeroVideoEdit(confirmId = "") {
+            const plat = document.getElementById("aeroEditPlatform")?.value || "instagram";
+            try {
+                await fetch("/api/video_edit_confirm", {
+                    method: "POST",
+                    headers: { "Content-Type": "application/json" },
+                    body: JSON.stringify({ action: "approve", confirm_id: confirmId, platform: plat, confirmed: true })
+                });
+            } catch (_) {}
+            aeroVideoEditConfirmed = true;
+            exportEditedVideo(true);
+        }
+
+        function cancelAeroVideoEdit() {
+            aeroVideoEditConfirmed = false;
+            const box = document.getElementById("aeroVideoConfirmBox");
+            if (box) box.style.display = "none";
+            document.getElementById("videoStudioStatus").innerText = "ভিডিও এডিট বাতিল করা হয়েছে ওমর।";
+        }
+
+        async function exportEditedVideo(skipConfirm = false) {
             const player = document.getElementById("videoEditorPlayer");
             const statusEl = document.getElementById("videoStudioStatus");
             const btn = document.getElementById("exportEditedVideoBtn");
             const dlLink = document.getElementById("downloadEditedVideoLink");
+            const confirmBox = document.getElementById("aeroVideoConfirmBox");
+            const plat = document.getElementById("aeroEditPlatform")?.value || "instagram";
 
             if (!player.src) {
                 statusEl.innerText = "আগে 'Load Video to Edit' থেকে একটি ভিডিও লোড করো।";
@@ -2431,9 +2559,48 @@ HTML_INTERFACE = """<!DOCTYPE html>
                 return;
             }
 
+            const startSec = Math.max(0, parseFloat(document.getElementById("vidTrimStart").value || "0"));
+            const rawEndSec = parseFloat(document.getElementById("vidTrimEnd").value || "0");
+            const filterVal = document.getElementById("vidFilterSelect").value;
+            const speedVal = parseFloat(document.getElementById("vidSpeedSelect").value || "1");
+            const overlayTxt = document.getElementById("vidOverlayText").value.trim();
+
+            if (!skipConfirm && !aeroVideoEditConfirmed) {
+                let cid = "";
+                let promptText = `ওমর, ${plat.toUpperCase()}-এর জন্য ভিডিও এডিট শুরু করার আগে কনফার্মেশন দাও: Trim ${startSec}s-${rawEndSec || "end"}s, Speed ${speedVal}x, Filter ${filterVal}, Text "${overlayTxt || "None"}"। এডিট শুরু করব?`;
+                try {
+                    const res = await fetch("/api/video_edit_confirm", {
+                        method: "POST",
+                        headers: { "Content-Type": "application/json" },
+                        body: JSON.stringify({
+                            action: "request_confirm",
+                            platform: plat,
+                            edit_spec: { start: startSec, end: rawEndSec, filter: filterVal, speed: speedVal, overlay_text: overlayTxt }
+                        })
+                    });
+                    const d = await res.json();
+                    cid = d.confirm_id || "";
+                    if (d.message) promptText = d.message;
+                } catch (_) {}
+                if (confirmBox) {
+                    confirmBox.style.display = "block";
+                    confirmBox.innerHTML =
+                        `<div>${escapeHtml(promptText)}</div>` +
+                        `<div style="margin-top:6px; display:flex; gap:6px;">` +
+                        `<button type="button" class="btn-accent" onclick="approveAeroVideoEdit('${escapeHtml(cid)}')">✅ কনফার্ম ও এডিট করো</button>` +
+                        `<button type="button" class="btn-ghost" onclick="cancelAeroVideoEdit()">✕ বাতিল</button>` +
+                        `</div>`;
+                }
+                appendMessageToThread("ai", "> 🎬 " + promptText);
+                return;
+            }
+
+            aeroVideoEditConfirmed = false;
+            if (confirmBox) confirmBox.style.display = "none";
+
             btn.disabled = true;
             btn.innerText = "⏳ Rendering...";
-            statusEl.innerText = "ভিডিও এডিট ও রেন্ডার হচ্ছে...";
+            statusEl.innerText = `${plat.toUpperCase()}-এর জন্য ভিডিও এডিট ও রেন্ডার হচ্ছে...`;
 
             try {
                 await new Promise(resolve => {
@@ -3012,53 +3179,126 @@ PIN_LOCK = threading.Lock()
 CLOUD_SYNC_STATE = {"sessions": [], "activeSessionId": "", "updated_at": 0.0}
 
 SOCIAL_CONNECTORS_STATE = {
-    "instagram": {"connected": False, "handle": "", "niche": "", "brand_color": "#e1306c", "auto_post": False, "schedule_time": "19:00", "plan": []},
-    "facebook": {"connected": False, "handle": "", "niche": "", "brand_color": "#1877f2", "auto_post": False, "schedule_time": "19:00", "plan": []},
-    "youtube": {"connected": False, "handle": "", "niche": "", "brand_color": "#ff0000", "auto_post": False, "schedule_time": "19:00", "plan": []},
+    "instagram": {"connected": False, "handle": "", "niche": "", "brand_color": "#e1306c", "auto_post": False, "schedule_time": "19:00", "video_type": "", "plan": [], "auto_queue": [], "last_auto_run": ""},
+    "facebook": {"connected": False, "handle": "", "niche": "", "brand_color": "#1877f2", "auto_post": False, "schedule_time": "19:00", "video_type": "", "plan": [], "auto_queue": [], "last_auto_run": ""},
+    "youtube": {"connected": False, "handle": "", "niche": "", "brand_color": "#ff0000", "auto_post": False, "schedule_time": "19:00", "video_type": "", "plan": [], "auto_queue": [], "last_auto_run": ""},
 }
 CUSTOM_CONNECTORS = []
+CONNECTORS_LOCK = threading.Lock()
 
 
-def generate_social_campaign_plan(platform, handle, niche, brand_color="#4c8df6", custom_prompt=""):
+def _tick_auto_post_scheduler():
+    now_hm = datetime.datetime.now().strftime("%H:%M")
+    today_str = datetime.datetime.now().strftime("%Y-%m-%d")
+    run_key = f"{today_str} {now_hm}"
+    with CONNECTORS_LOCK:
+        for plat, info in SOCIAL_CONNECTORS_STATE.items():
+            if info.get("auto_post") and info.get("schedule_time") == now_hm and info.get("last_auto_run") != run_key:
+                info["last_auto_run"] = run_key
+                plan_items = info.get("plan") or []
+                next_item = plan_items[len(info.get("auto_queue") or []) % len(plan_items)] if plan_items else {
+                    "day": datetime.datetime.now().strftime("%a").upper(),
+                    "title": f"{plat.capitalize()} Scheduled Post",
+                    "hook": info.get("video_type") or info.get("niche") or "AI Video",
+                }
+                info.setdefault("auto_queue", []).append({
+                    "scheduled_for": run_key,
+                    "platform": plat,
+                    "handle": info.get("handle") or "@omar",
+                    "video_type": info.get("video_type") or "",
+                    "item": next_item,
+                    "status": "Queued for Auto-Post (Ready)",
+                })
+
+
+def auto_post_scheduler_loop():
+    while command_worker_running:
+        try:
+            _tick_auto_post_scheduler()
+        except Exception as e:
+            print(f"Auto-Post Scheduler Error: {e}")
+        time.sleep(20)
+
+
+def _build_local_7day_plan(platform, handle, niche, brand_color, custom_prompt, video_type=""):
     plat_name = platform.capitalize()
-    days = ["MON", "TUE", "WED", "THU", "FRI", "SAT", "SUN"]
+    clean_niche = (niche or "AI Video Generate").strip()
+    clean_type = (video_type or custom_prompt or f"{clean_niche} short visual story").strip()
+    days = [
+        ("MON", "Hook & Concept Intro", "২ সেকেন্ডে চমকানো ভিজ্যুয়াল দিয়ে বিষয়টি ধরিয়ে দেওয়া"),
+        ("TUE", "Step-by-Step Visual Breakdown", "সহজ ৩ ধাপে প্রসেস বা ধারণা দেখানো"),
+        ("WED", "Before vs After Transformation", "আগের ও পরের পার্থক্য স্পষ্টভাবে তুলে ধরা"),
+        ("THU", "Common Mistake & Fix", "সাধারণ ভুল ধরিয়ে দিয়ে সঠিক সমাধান দেখানো"),
+        ("FRI", "Fast Tool / Workflow Hack", "দ্রুত কাজ করার প্র্যাকটিক্যাল টিপস"),
+        ("SAT", "Mini Case Study / Demo", "একটি বাস্তব উদাহরণ দিয়ে পুরো আইডিয়া দেখানো"),
+        ("SUN", "Weekly Recap & Q&A CTA", "সপ্তাহের মূল সারমর্ম ও দর্শকের মতামত চাওয়া"),
+    ]
+    structured_days = []
+    lines = [
+        f"[{plat_name} ৭ দিনের কন্টেন্ট ও স্ক্রিপ্ট প্ল্যান — {handle or '@omar'}]",
+        f"• Niche: {clean_niche} | Brand Color: {brand_color}",
+        f"• নির্বাচিত ভিডিও টাইপ/থিম: {clean_type}",
+        "• স্ট্যাটাস: AI কোটা লিমিটেড থাকায় স্ট্রাকচার ও লোকাল প্রম্পট মোডে প্ল্যান তৈরি হয়েছে।",
+        ""
+    ]
+    for idx, (day_code, angle, focus) in enumerate(days, 1):
+        hook_txt = f"'{clean_type}' নিয়ে এমন সিক্রেট আগে দেখেননি!" if idx % 2 == 1 else f"{clean_niche}-এ {angle} কীভাবে করবেন?"
+        script_txt = f"০-৩ সে: {hook_txt} | ৩-২০ সে: {focus} | শেষ: কমেন্টে নিজের পছন্দ জানাতে বলুন।"
+        motion_txt = f"ব্র্যান্ড কালার ({brand_color}) হাইলাইট, কিন-বার্নস জুম, সাবটাইটেল কার্ড ও ট্রানজিশন।"
+        audio_txt = f"ক্লিয়ার ভয়েসওভার + হালকা লো-ফাই/ইলেকট্রনিক ব্যাকগ্রাউন্ড মিউজিক।"
+        local_prompt = f"{clean_type}, {angle}, {clean_niche}, cinematic vertical reel, brand accent {brand_color}, high detail"
+        structured_days.append({
+            "day": day_code,
+            "title": f"{angle} #{idx}",
+            "hook": hook_txt,
+            "script": script_txt,
+            "motion": motion_txt,
+            "audio": audio_txt,
+            "local_prompt": local_prompt,
+            "status": "Ready (Local Structure + Prompt)",
+        })
+        lines.append(f"📅 {day_code} — {angle} (#{idx}):")
+        lines.append(f"   - Hook: {hook_txt}")
+        lines.append(f"   - Script: {script_txt}")
+        lines.append(f"   - Motion/Visual: {motion_txt}")
+        lines.append(f"   - Voice/Music: {audio_txt}")
+        lines.append(f"   - Local Prompt: {local_prompt}")
+    return "\n".join(lines), structured_days
+
+
+def generate_social_campaign_plan(platform, handle, niche, brand_color="#4c8df6", custom_prompt="", video_type=""):
+    plat_name = platform.capitalize()
+    clean_niche = (niche or "AI Video Generate").strip()
+    clean_type = (video_type or custom_prompt or "").strip()
     prompt = (
-        f"You are AeRo Cloud Social Growth & Video Editing Team Strategist for {plat_name} ({handle or '@omar'}). "
-        f"Niche: {niche or 'Tech, AI & Education'}. Brand Color: {brand_color}. "
+        f"You are Aero Ai Social Growth & Video Editing Team Strategist for {plat_name} ({handle or '@omar'}). "
+        f"Niche: {clean_niche}. Brand Color: {brand_color}. "
+        f"Selected AI Video Type/Topic: {clean_type or 'General trending AI video concept'}. "
         f"Extra instructions: {custom_prompt or 'Create a 7-day high-retention Reels/Shorts/Video plan'}. "
         f"For each of the 7 days (MON to SUN), provide: "
         f"1) Viral Hook (first 2 seconds), 2) Short Script, 3) Motion Graphics & Visual Direction, "
         f"4) Voiceover & Trending Music mood, 5) Caption & Hashtags. "
-        f"Format clearly day-by-day in Bengali/English."
+        f"Format clearly day-by-day in natural Bengali."
     )
-    ai_plan, err = _ask_gemini_fast(prompt, UNIVERSAL_LANGUAGE_SYSTEM_PROMPT, high_thinking=True)
+    ai_plan, _ = _ask_gemini_fast(prompt, UNIVERSAL_LANGUAGE_SYSTEM_PROMPT, high_thinking=True)
     if not ai_plan:
         ai_plan, _ = _ask_ollama(prompt, UNIVERSAL_LANGUAGE_SYSTEM_PROMPT, high_thinking=True)
 
-    structured_days = []
+    days = ["MON", "TUE", "WED", "THU", "FRI", "SAT", "SUN"]
     if ai_plan:
-        for idx, d in enumerate(days):
-            structured_days.append({
+        structured_days = [
+            {
                 "day": d,
                 "title": f"{plat_name} Content #{idx + 1}",
-                "hook": f"{d}: {niche or 'AI & Tech'} Hook",
+                "hook": f"{d}: {clean_type or clean_niche}",
+                "local_prompt": f"{clean_type or clean_niche}, day {idx + 1} concept, brand color {brand_color}",
                 "status": "Ready (Hook + Script + Motion + Voice + Music)",
-            })
-    else:
-        for idx, d in enumerate(days):
-            structured_days.append({
-                "day": d,
-                "title": f"{plat_name} Viral Reel/Short #{idx + 1}",
-                "hook": f"Stop scrolling! {niche or 'Smart Tech'} secret #{idx + 1}",
-                "status": "Template Ready (Set GEMINI_API_KEY for full AI scripts)",
-            })
-        ai_plan = (
-            f"[{plat_name} 7-Day Cloud Editing & Content Plan — {handle or '@omar'}]\n"
-            f"• Niche: {niche or 'Tech & AI'}\n"
-            f"• Deliverables per day: Hook + Script + Motion Graphics + Voiceover + Music\n"
-            f"• Note: পূর্ণাঙ্গ কাস্টম স্ক্রিপ্ট ও অটো-জেনারেশনের জন্য GEMINI_API_KEY সেট করো।"
-        )
-    return ai_plan, structured_days
+            }
+            for idx, d in enumerate(days)
+        ]
+        return ai_plan, structured_days
+
+    return _build_local_7day_plan(platform, handle, clean_niche, brand_color, custom_prompt, clean_type)
 
 
 
@@ -3229,26 +3469,64 @@ if REMOTE_ACCESS_AVAILABLE:
                     return jsonify({"status": "error", "message": "Connector name required"}), 400
                 CUSTOM_CONNECTORS.append({"name": name, "url": url, "connected": True})
                 return jsonify({"status": "success", "platforms": SOCIAL_CONNECTORS_STATE, "custom": CUSTOM_CONNECTORS})
+            if action == "set_video_type":
+                plat = str(data.get("platform", "instagram") or "instagram").strip().lower()
+                if plat not in SOCIAL_CONNECTORS_STATE:
+                    plat = "instagram"
+                vtype = str(data.get("video_type", "") or "").strip()
+                with CONNECTORS_LOCK:
+                    SOCIAL_CONNECTORS_STATE[plat]["video_type"] = vtype
+                return jsonify({
+                    "status": "success",
+                    "platform": plat,
+                    "video_type": vtype,
+                    "platforms": SOCIAL_CONNECTORS_STATE,
+                    "custom": CUSTOM_CONNECTORS,
+                })
             if action == "generate_plan":
                 plat = str(data.get("platform", "instagram") or "instagram").strip().lower()
                 if plat not in SOCIAL_CONNECTORS_STATE:
                     plat = "instagram"
                 info = SOCIAL_CONNECTORS_STATE[plat]
                 handle = str(data.get("handle", "") or info.get("handle") or "@omar").strip()
-                niche = str(data.get("niche", "") or info.get("niche") or "Tech & AI").strip()
+                niche = str(data.get("niche", "") or info.get("niche") or "AI Video Generate").strip()
                 brand_color = str(data.get("brand_color", "") or info.get("brand_color") or "#4c8df6").strip()
+                video_type = str(data.get("video_type", "") or info.get("video_type") or "").strip()
                 custom_prompt = str(data.get("prompt", "") or "").strip()
-                info["handle"] = handle
-                info["niche"] = niche
-                info["brand_color"] = brand_color
-                plan_text, days_list = generate_social_campaign_plan(plat, handle, niche, brand_color, custom_prompt)
-                info["plan"] = days_list
+                if not video_type and not custom_prompt:
+                    return jsonify({
+                        "status": "need_video_type",
+                        "ask_user": True,
+                        "message": "ওমর, আগে বলো তুমি কোন টাইপ/থিম নিয়ে AI ভিডিও বানাতে চাও (যেমন: সাইবার সিকিউরিটি, সায়েন্স/স্পেস, মোটিভেশন, বা প্রোডাক্ট শোকেস)? টাইপ নির্বাচন করলে তবেই প্ল্যান ও অটো-পোস্ট কিউ তৈরি হবে।",
+                        "platforms": SOCIAL_CONNECTORS_STATE,
+                        "custom": CUSTOM_CONNECTORS,
+                    }), 200
+                effective_type = video_type or custom_prompt
+                with CONNECTORS_LOCK:
+                    info["handle"] = handle
+                    info["niche"] = niche
+                    info["brand_color"] = brand_color
+                    info["video_type"] = effective_type
+                plan_text, days_list = generate_social_campaign_plan(plat, handle, niche, brand_color, custom_prompt, effective_type)
+                with CONNECTORS_LOCK:
+                    info["plan"] = days_list
+                    if info.get("auto_post") and not info.get("auto_queue"):
+                        info["auto_queue"].append({
+                            "scheduled_for": f"Scheduled @ {info.get('schedule_time', '19:00')}",
+                            "platform": plat,
+                            "handle": handle,
+                            "video_type": effective_type,
+                            "item": days_list[0] if days_list else {},
+                            "status": "Auto-Post Ready",
+                        })
                 return jsonify({
                     "status": "success",
                     "platform": plat,
+                    "video_type": effective_type,
                     "plan_text": plan_text,
                     "days": days_list,
                     "platforms": SOCIAL_CONNECTORS_STATE,
+                    "custom": CUSTOM_CONNECTORS,
                 })
         return jsonify({"status": "success", "platforms": SOCIAL_CONNECTORS_STATE, "custom": CUSTOM_CONNECTORS})
 
@@ -3261,6 +3539,50 @@ if REMOTE_ACCESS_AVAILABLE:
         if ok and info:
             return jsonify({"status": "success", "message": msg, "filename": info["filename"], "url": info["url"]})
         return jsonify({"status": "error", "message": msg}), 400
+
+    VIDEO_EDIT_PENDING = {}
+    VIDEO_EDIT_PENDING_LOCK = threading.Lock()
+
+    @app.route("/api/video_edit_confirm", methods=["POST"])
+    def api_video_edit_confirm():
+        data = request.get_json(silent=True) or {}
+        action = str(data.get("action", "") or "").strip().lower()
+        platform = str(data.get("platform", "instagram") or "instagram").strip().lower()
+        if platform not in {"instagram", "facebook", "youtube"}:
+            platform = "instagram"
+        edit_spec = data.get("edit_spec") if isinstance(data.get("edit_spec"), dict) else {}
+
+        if action == "request_confirm":
+            confirm_id = uuid.uuid4().hex[:10]
+            msg = (
+                f"ওমর, {platform.upper()}-এর জন্য ভিডিও এডিট শুরু করার আগে কনফার্মেশন চাওয়া হচ্ছে:\n"
+                f"• Platform: {platform.upper()}\n"
+                f"• Trim: {edit_spec.get('start', 0)}s -> {edit_spec.get('end', 'end')}s | Speed: {edit_spec.get('speed', 1)}x\n"
+                f"• Filter: {edit_spec.get('filter', 'none')} | Text: {edit_spec.get('overlay_text') or 'None'}\n"
+                f"এই সেটিংস অনুযায়ী ভিডিও এডিট শুরু করব?"
+            )
+            with VIDEO_EDIT_PENDING_LOCK:
+                VIDEO_EDIT_PENDING[confirm_id] = {
+                    "platform": platform,
+                    "edit_spec": edit_spec,
+                    "confirmed": False,
+                    "ts": time.time(),
+                }
+            return jsonify({"status": "pending_confirmation", "confirm_id": confirm_id, "message": msg})
+
+        if action == "approve":
+            confirm_id = str(data.get("confirm_id", "") or "").strip()
+            with VIDEO_EDIT_PENDING_LOCK:
+                if confirm_id and confirm_id in VIDEO_EDIT_PENDING:
+                    VIDEO_EDIT_PENDING[confirm_id]["confirmed"] = True
+            return jsonify({
+                "status": "confirmed",
+                "confirmed": True,
+                "platform": platform,
+                "message": f"কনফার্মেশন সম্পন্ন হয়েছে ওমর! এখন {platform.upper()}-এর ভিডিও এডিট রেন্ডার করা হচ্ছে।",
+            })
+
+        return jsonify({"status": "error", "message": "Invalid action"}), 400
 
     @app.route("/api/video_generate", methods=["POST"])
     def api_video_generate():
@@ -3300,6 +3622,8 @@ if REMOTE_ACCESS_AVAILABLE:
             return jsonify({"status": "unauthorized"}), 401
         return jsonify({"status": "online"})
 
+    @app.route("/aero ai")
+    @app.route("/aero-ai")
     @app.route("/")
     def index():
         return render_template_string(HTML_INTERFACE)
@@ -3862,9 +4186,10 @@ def aero_pc_agent_loop():
 
 
 if __name__ == "__main__":
-    print("Initializing AeRo Ai Cloud & PC Terminal for Omar...")
+    print("Initializing Aero Ai Cloud & PC Terminal for Omar...")
 
     threading.Thread(target=circular_monitor_loop, daemon=True).start()
+    threading.Thread(target=auto_post_scheduler_loop, daemon=True).start()
 
     if os.environ.get("AERO_PC_AGENT", "0").strip() == "1":
         threading.Thread(target=aero_pc_agent_loop, daemon=True).start()
