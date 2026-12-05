@@ -2723,9 +2723,26 @@ def generate_social_campaign_plan(platform, handle, niche, brand_color="#4c8df6"
         f"4) Voiceover & Trending Music mood, 5) Caption & Hashtags. "
         f"Format clearly day-by-day in natural Bengali."
     )
-    ai_plan, _ = _ask_gemini_fast(prompt, UNIVERSAL_LANGUAGE_SYSTEM_PROMPT, high_thinking=True)
+    # Cloud-safe generation: provider failures must never crash the connector route.
+    ai_plan = None
+    try:
+        ai_plan, gemini_error = _ask_gemini_fast(
+            prompt, UNIVERSAL_LANGUAGE_SYSTEM_PROMPT, high_thinking=True
+        )
+        if gemini_error:
+            print(f"[Cloud Team] Gemini unavailable: {gemini_error}", flush=True)
+    except Exception as exc:
+        print(f"[Cloud Team] Gemini exception: {exc!r}", flush=True)
+
     if not ai_plan:
-        ai_plan, _ = _ask_ollama(prompt, UNIVERSAL_LANGUAGE_SYSTEM_PROMPT, high_thinking=True)
+        try:
+            ai_plan, ollama_error = _ask_ollama(
+                prompt, UNIVERSAL_LANGUAGE_SYSTEM_PROMPT, high_thinking=True
+            )
+            if ollama_error:
+                print(f"[Cloud Team] Ollama unavailable: {ollama_error}", flush=True)
+        except Exception as exc:
+            print(f"[Cloud Team] Ollama exception: {exc!r}", flush=True)
 
     days = ["MON", "TUE", "WED", "THU", "FRI", "SAT", "SUN"]
     if ai_plan:
@@ -2952,7 +2969,17 @@ if REMOTE_ACCESS_AVAILABLE:
                     info["niche"] = niche
                     info["brand_color"] = brand_color
                     info["video_type"] = effective_type
-                plan_text, days_list = generate_social_campaign_plan(plat, handle, niche, brand_color, custom_prompt, effective_type)
+                try:
+                    plan_text, days_list = generate_social_campaign_plan(
+                        plat, handle, niche, brand_color, custom_prompt, effective_type
+                    )
+                except Exception as exc:
+                    import traceback
+                    print("[Cloud Team] generate_plan failed:\n" + traceback.format_exc(), flush=True)
+                    return jsonify({
+                        "status": "error",
+                        "message": f"7-Day plan generation failed: {type(exc).__name__}: {exc}",
+                    }), 500
                 with CONNECTORS_LOCK:
                     info["plan"] = days_list
                     if info.get("auto_post") and not info.get("auto_queue"):
@@ -3008,6 +3035,7 @@ if REMOTE_ACCESS_AVAILABLE:
         return jsonify({
             "status": "ok",
             "service": "Aero AI",
+            "build": "cloud-team-json-errors-v2",
             "api": "online",
             "ask_route": any(rule.rule == "/ask" for rule in app.url_map.iter_rules()),
             "ollama_sdk": bool(OLLAMA_SDK_AVAILABLE),
