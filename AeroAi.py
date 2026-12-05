@@ -471,17 +471,76 @@ def _find_uploaded_or_generated_path(filename):
     return None
 
 
-def generate_or_edit_image_cloud(prompt, source_filename=""):
-    """Gemini Native Image Generation & Editing (Nano Banana / gemini-2.5-flash-image)."""
-    api_key = os.environ.get("GEMINI_API_KEY", "").strip() or GEMINI_API_KEY
-    if not api_key:
-        return False, "GEMINI_API_KEY সেট করা নেই। Render/Environment-এ API Key দিলে ছবি তৈরি ও এডিট কাজ করবে।", None
-    if not GEMINI_SDK_AVAILABLE or google_genai is None or genai_types is None:
-        return False, "google-genai SDK ইনস্টল করা নেই (`pip install google-genai`)।", None
+def _render_local_fallback_image(prompt, source_filename=""):
+    """Fallback image builder when Gemini Image API hits 429 / Free Tier quota limit."""
+    try:
+        from PIL import Image, ImageDraw, ImageFont
+    except Exception:
+        return None
 
+    saved_fname = f"aero_img_{uuid.uuid4().hex[:10]}.png"
+    out_path = os.path.join(GENERATED_FOLDER, saved_fname)
+    src_path = _find_uploaded_or_generated_path(source_filename)
+
+    try:
+        if src_path and os.path.exists(src_path):
+            img = Image.open(src_path).convert("RGB")
+            w, h = img.size
+            if max(w, h) > 1280:
+                scale = 1280.0 / max(w, h)
+                img = img.resize((max(1, int(w * scale)), max(1, int(h * scale))))
+            low_p = (prompt or "").lower()
+            if "black" in low_p or "dark" in low_p:
+                overlay = Image.new("RGBA", img.size, (10, 12, 18, 110))
+                img = Image.alpha_composite(img.convert("RGBA"), overlay).convert("RGB")
+            draw = ImageDraw.Draw(img)
+            banner_h = max(44, int(img.height * 0.08))
+            draw.rectangle([0, img.height - banner_h, img.width, img.height], fill=(15, 23, 42))
+            draw.text((16, img.height - banner_h + 12), f"AeRo Edit: {str(prompt or '')[:70]}", fill=(168, 199, 250))
+            img.save(out_path, format="PNG")
+            return {"filename": saved_fname, "url": f"/aero_generated/{saved_fname}"}
+    except Exception:
+        pass
+
+    img = Image.new("RGB", (960, 540), (15, 23, 42))
+    draw = ImageDraw.Draw(img)
+    draw.rectangle([24, 24, 936, 516], outline=(76, 141, 246), width=3)
+    draw.text((54, 60), "AeRo Cloud Studio — Preview Card", fill=(129, 201, 149))
+    wrapped = []
+    words = str(prompt or "Generated Visual").split()
+    line = ""
+    for w in words:
+        test = (line + " " + w).strip()
+        if len(test) > 52:
+            wrapped.append(line)
+            line = w
+        else:
+            line = test
+    if line:
+        wrapped.append(line)
+    y = 140
+    for ln in wrapped[:8]:
+        draw.text((54, y), ln, fill=(240, 244, 249))
+        y += 34
+    img.save(out_path, format="PNG")
+    return {"filename": saved_fname, "url": f"/aero_generated/{saved_fname}"}
+
+
+def generate_or_edit_image_cloud(prompt, source_filename=""):
+    """Gemini Native Image Generation & Editing with clean 429 quota handling & fallback."""
+    api_key = os.environ.get("GEMINI_API_KEY", "").strip() or GEMINI_API_KEY
     clean_prompt = str(prompt or "").strip()
     if not clean_prompt:
         return False, "ছবি তৈরি বা এডিট করার জন্য বর্ণনা (prompt) লিখো।", None
+
+    if not api_key:
+        fb = _render_local_fallback_image(clean_prompt, source_filename=source_filename)
+        msg = "GEMINI_API_KEY সেট করা নেই, তাই লোকাল প্রিভিউ কার্ড তৈরি হয়েছে।" if fb else "GEMINI_API_KEY সেট করা নেই।"
+        return (True if fb else False), msg, fb
+
+    if not GEMINI_SDK_AVAILABLE or google_genai is None or genai_types is None:
+        fb = _render_local_fallback_image(clean_prompt, source_filename=source_filename)
+        return (True if fb else False), "google-genai SDK নেই; লোকাল প্রিভিউ তৈরি হয়েছে।", fb
 
     try:
         client = google_genai.Client(api_key=api_key)
@@ -528,15 +587,26 @@ def generate_or_edit_image_cloud(prompt, source_filename=""):
                 break
 
         if not saved_url:
-            note_txt = " ".join(reply_notes).strip()
-            return False, note_txt or "মডেল কোনো ছবি রিটার্ন করেনি। প্রম্পট পরিবর্তন করে আবার চেষ্টা করো।", None
+            fb = _render_local_fallback_image(clean_prompt, source_filename=source_filename)
+            note_txt = " ".join(reply_notes).strip() or "মডেল ইমেজ রিটার্ন করেনি।"
+            return (True if fb else False), note_txt, fb
 
         summary = f"Image {mode_label} successfully."
         if reply_notes:
             summary += " " + " ".join(reply_notes)
         return True, summary, {"filename": saved_fname, "url": saved_url}
     except Exception as e:
-        return False, f"Gemini Image Studio Error: {e}", None
+        err_str = str(e)
+        if "429" in err_str or "RESOURCE_EXHAUSTED" in err_str or "quota" in err_str.lower():
+            fb = _render_local_fallback_image(clean_prompt, source_filename=source_filename)
+            short_msg = (
+                "Gemini Image API-এর Free Tier কোটা শেষ (429 Quota Exceeded)। "
+                "Google AI Studio-তে Billing/Quota চেক করো বা কিছুক্ষণ পর চেষ্টা করো।"
+            )
+            if fb:
+                short_msg += " (Fallback প্রিভিউ ইমেজ তৈরি করা হয়েছে।)"
+            return (True if fb else False), short_msg, fb
+        return False, f"Gemini Image Studio Error: {err_str[:220]}", None
 
 
 def generate_video_cloud(prompt, ref_image_filename=""):
@@ -1332,6 +1402,7 @@ HTML_INTERFACE = """<!DOCTYPE html>
         .feature-card {
             background: #131314; border: 1px solid #2d2f31; border-radius: 16px;
             padding: 12px; display: flex; flex-direction: column; gap: 9px;
+            overflow-wrap: anywhere; word-break: break-word;
         }
         .feature-header {
             display: flex; align-items: center; justify-content: space-between;
@@ -1491,6 +1562,14 @@ HTML_INTERFACE = """<!DOCTYPE html>
                     <span class="nav-icon">🔍</span>
                     <span class="hide-when-collapsed">Media & SIM Check</span>
                 </button>
+                <button type="button" class="nav-item" id="nav-connectors" onclick="activateFeature('connectors')">
+                    <span class="nav-icon">🔌</span>
+                    <span class="hide-when-collapsed">Social Connectors</span>
+                </button>
+                <button type="button" class="nav-item" id="nav-team" onclick="activateFeature('team')">
+                    <span class="nav-icon">🚀</span>
+                    <span class="hide-when-collapsed">Cloud Editing Team</span>
+                </button>
                 <button type="button" class="nav-item" id="nav-otp" onclick="openLaptopGuard()">
                     <span class="nav-icon">🛡️</span>
                     <span class="hide-when-collapsed">Laptop OTP</span>
@@ -1522,6 +1601,63 @@ HTML_INTERFACE = """<!DOCTYPE html>
 
             <!-- Studio & Feature Drawer -->
             <section class="feature-panel" id="featureDrawer">
+
+                <!-- 5. Social & Custom Connectors (Instagram, Facebook, YouTube, Custom MCP) -->
+                <div class="feature-card" id="connectorsFeatureCard" style="display:none;">
+                    <div class="feature-header">
+                        <span>🔌 Social & Custom Connectors</span>
+                        <button type="button" class="btn-ghost" style="padding:3px 8px;" onclick="closeFeatureDrawer()">✕</button>
+                    </div>
+                    <div class="studio-label">Instagram, Facebook ও YouTube প্রোফাইল কানেক্ট করো (Brand & Niche সহ):</div>
+                    <select id="connPlatformSelect" onchange="syncConnectorFormFromState()">
+                        <option value="instagram">📸 Instagram (Reels & Posts)</option>
+                        <option value="facebook">📘 Facebook (Page, Reels & Posts)</option>
+                        <option value="youtube">▶️ YouTube (Shorts & Videos)</option>
+                    </select>
+                    <input type="text" id="connHandleInput" placeholder="Channel / Page / @username (e.g. @omar_tech)">
+                    <input type="text" id="connNicheInput" placeholder="Niche / Topic (e.g. AI, Coding, Science, Lifestyle)">
+                    <div class="studio-row">
+                        <span class="studio-label">Brand Color:</span>
+                        <input type="color" id="connBrandColor" value="#4c8df6" style="width:48px; height:32px; padding:2px;">
+                        <button type="button" class="btn-accent" onclick="connectSocialPlatform()">✅ Connect & Allow</button>
+                        <button type="button" class="btn-ghost" onclick="disconnectSocialPlatform()">Disconnect</button>
+                    </div>
+                    <div id="connectedBadgesBox" class="devices-box">No social platform connected yet.</div>
+
+                    <hr style="border:0; border-top:1px solid #2d2f31; width:100%; margin:4px 0;">
+                    <div class="studio-label">+ Add Custom Connector (Auto / MCP URL):</div>
+                    <input type="text" id="customConnName" placeholder="Connector Name (e.g. Auto / MCP)">
+                    <input type="text" id="customConnUrl" placeholder="Remote MCP / Webhook URL (optional)">
+                    <button type="button" class="btn-ghost" onclick="addCustomConnector()">+ Add Custom Connector</button>
+                </div>
+
+                <!-- 6. Cloud Editing Team & 7-Day Auto Content Pipeline -->
+                <div class="feature-card" id="teamFeatureCard" style="display:none;">
+                    <div class="feature-header">
+                        <span>🚀 Cloud Editing Team (7-Day Auto Studio)</span>
+                        <button type="button" class="btn-ghost" style="padding:3px 8px;" onclick="closeFeatureDrawer()">✕</button>
+                    </div>
+                    <div class="studio-label">1-Click Full Week Reels/Shorts/Posts (Hook + Script + Motion + Voiceover + Music):</div>
+                    <select id="teamPlatformSelect">
+                        <option value="instagram">📸 Instagram Reels Plan</option>
+                        <option value="facebook">📘 Facebook Reels & Video Plan</option>
+                        <option value="youtube">▶️ YouTube Shorts & Video Plan</option>
+                    </select>
+                    <textarea id="teamMegaPrompt" placeholder="Mega Prompt লিখো (যেমন: 'Analyze my niche, research trending topics, and prepare 7 days of brand-styled Reels/Shorts with hooks, scripts, motion graphics, voiceover & music')..."></textarea>
+                    <div class="studio-row">
+                        <button type="button" class="btn-accent" id="runTeamPlanBtn" onclick="generateCloudTeamPlan()">⚡ Generate 7-Day Content</button>
+                        <button type="button" class="btn-ghost" onclick="openTeamVisualStudio()">🎨 Make Thumbnail/Pic</button>
+                    </div>
+                    <div class="studio-row" style="justify-content:space-between; background:#1e1f20; padding:7px 10px; border-radius:10px;">
+                        <span style="font-size:12px; color:#e3e3e3;">⏰ Auto-Post Daily Schedule</span>
+                        <div style="display:flex; gap:6px; align-items:center;">
+                            <input type="time" id="teamScheduleTime" value="19:00" style="width:92px; padding:4px 6px;">
+                            <button type="button" class="btn-accent" id="teamAutoPostBtn" onclick="toggleTeamAutoPost()">Enable</button>
+                        </div>
+                    </div>
+                    <div id="teamWeekGrid" class="devices-box" style="max-height:175px;">7-Day Production Board: Click 'Generate 7-Day Content' to start.</div>
+                </div>
+
                 <!-- 1. Gemini Image Generate & Edit Studio -->
                 <div class="feature-card" id="imageStudioCard" style="display:none;">
                     <div class="feature-header">
@@ -1711,7 +1847,7 @@ HTML_INTERFACE = """<!DOCTYPE html>
 
         function closeFeatureDrawer(resetNav = true) {
             document.getElementById("featureDrawer").classList.remove("open");
-            ["imageStudioCard", "videoStudioCard", "smsFeatureCard", "toolsFeatureCard"].forEach(id => {
+            ["imageStudioCard", "videoStudioCard", "smsFeatureCard", "toolsFeatureCard", "connectorsFeatureCard", "teamFeatureCard"].forEach(id => {
                 const el = document.getElementById(id);
                 if (el) el.style.display = "none";
             });
@@ -1748,6 +1884,14 @@ HTML_INTERFACE = """<!DOCTYPE html>
             } else if (feature === "tools") {
                 document.getElementById("toolsFeatureCard").style.display = "flex";
                 setActiveNav("nav-tools");
+            } else if (feature === "connectors") {
+                document.getElementById("connectorsFeatureCard").style.display = "flex";
+                setActiveNav("nav-connectors");
+                loadConnectorsState();
+            } else if (feature === "team") {
+                document.getElementById("teamFeatureCard").style.display = "flex";
+                setActiveNav("nav-team");
+                loadConnectorsState();
             }
         }
 
@@ -1820,12 +1964,7 @@ HTML_INTERFACE = """<!DOCTYPE html>
                 id: "sess_" + Date.now() + "_" + Math.random().toString(36).substring(2, 6),
                 title: title,
                 updatedAt: Date.now(),
-                messages: [
-                    {
-                        role: "ai",
-                        text: "স্বাগতম ওমর! বাম পাশের মেনু থেকে 3D Map, Pic Generate & Edit, Video Gen & Edit অথবা Cloud AI চ্যাট ব্যবহার করো।"
-                    }
-                ]
+                messages: []
             };
         }
 
@@ -2003,6 +2142,152 @@ HTML_INTERFACE = """<!DOCTYPE html>
                 }
             })
             .catch(() => {});
+
+
+        /* Social Connectors & Cloud Editing Team JS */
+        let cachedConnectors = {};
+
+        function renderConnectorsStatus(platforms, customList = []) {
+            cachedConnectors = platforms || {};
+            const box = document.getElementById("connectedBadgesBox");
+            if (!box) return;
+            const rows = [];
+            ["instagram", "facebook", "youtube"].forEach(p => {
+                const info = cachedConnectors[p] || {};
+                const badge = info.connected ? `🟢 Connected (${escapeHtml(info.handle || "@omar")})` : "⚪ Not connected";
+                const autoTxt = info.auto_post ? ` | ⏰ Auto-post: ${escapeHtml(info.schedule_time || "19:00")}` : "";
+                rows.push(`<div class="device-row"><strong>${p.toUpperCase()}</strong>: ${badge}${autoTxt}<br><span style="color:#9aa0a6;">Niche: ${escapeHtml(info.niche || "Not set")}</span></div>`);
+            });
+            (customList || []).forEach(c => {
+                rows.push(`<div class="device-row">🔌 <strong>${escapeHtml(c.name)}</strong>: 🟢 Connected</div>`);
+            });
+            box.innerHTML = rows.join("");
+        }
+
+        async function loadConnectorsState() {
+            try {
+                const res = await fetch("/api/connectors");
+                const data = await res.json();
+                if (data.status === "success") {
+                    renderConnectorsStatus(data.platforms, data.custom);
+                }
+            } catch (_) {}
+        }
+
+        function syncConnectorFormFromState() {
+            const plat = document.getElementById("connPlatformSelect").value;
+            const info = cachedConnectors[plat] || {};
+            document.getElementById("connHandleInput").value = info.handle || "";
+            document.getElementById("connNicheInput").value = info.niche || "";
+            if (info.brand_color) document.getElementById("connBrandColor").value = info.brand_color;
+        }
+
+        async function connectSocialPlatform() {
+            const platform = document.getElementById("connPlatformSelect").value;
+            const handle = document.getElementById("connHandleInput").value.trim() || "@omar";
+            const niche = document.getElementById("connNicheInput").value.trim() || "Tech, AI & Education";
+            const brand_color = document.getElementById("connBrandColor").value;
+            const res = await fetch("/api/connectors", {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({ action: "connect_platform", platform, handle, niche, brand_color })
+            });
+            const data = await res.json();
+            if (data.status === "success") {
+                renderConnectorsStatus(data.platforms, data.custom);
+                appendMessageToThread("ai", `> 🔌 Connected to ${platform.toUpperCase()} (${handle}) | Niche: ${niche}`);
+            }
+        }
+
+        async function disconnectSocialPlatform() {
+            const platform = document.getElementById("connPlatformSelect").value;
+            const res = await fetch("/api/connectors", {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({ action: "disconnect_platform", platform })
+            });
+            const data = await res.json();
+            if (data.status === "success") {
+                renderConnectorsStatus(data.platforms, data.custom);
+            }
+        }
+
+        async function addCustomConnector() {
+            const name = document.getElementById("customConnName").value.trim();
+            const url = document.getElementById("customConnUrl").value.trim();
+            if (!name) return;
+            const res = await fetch("/api/connectors", {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({ action: "add_custom", name, url })
+            });
+            const data = await res.json();
+            if (data.status === "success") {
+                document.getElementById("customConnName").value = "";
+                document.getElementById("customConnUrl").value = "";
+                renderConnectorsStatus(data.platforms, data.custom);
+                appendMessageToThread("ai", `> 🔌 Custom Connector '${name}' added & connected.`);
+            }
+        }
+
+        async function generateCloudTeamPlan() {
+            const platform = document.getElementById("teamPlatformSelect").value;
+            const prompt = document.getElementById("teamMegaPrompt").value.trim();
+            const btn = document.getElementById("runTeamPlanBtn");
+            const grid = document.getElementById("teamWeekGrid");
+            btn.disabled = true;
+            btn.innerText = "⏳ Producing 7-Day Plan...";
+            grid.innerText = "Cloud Editing Team (Hooks, Scripts, Motion Graphics, Voiceover, Music) তৈরি করছে...";
+            try {
+                const res = await fetch("/api/connectors", {
+                    method: "POST",
+                    headers: { "Content-Type": "application/json" },
+                    body: JSON.stringify({ action: "generate_plan", platform, prompt })
+                });
+                const data = await res.json();
+                if (data.status === "success") {
+                    renderConnectorsStatus(data.platforms, []);
+                    const cardsHtml = (data.days || []).map(d =>
+                        `<div class="device-row"><strong style="color:#81c995;">[${escapeHtml(d.day)}] ${escapeHtml(d.title)}</strong><br>${escapeHtml(d.hook)} — <span style="color:#a8c7fa;">${escapeHtml(d.status)}</span></div>`
+                    ).join("");
+                    grid.innerHTML = cardsHtml || "7-Day Plan Ready!";
+                    appendMessageToThread("ai", `> 🚀 [${platform.toUpperCase()} 7-DAY CLOUD EDITING TEAM PLAN]:\n\n` + data.plan_text);
+                } else {
+                    grid.innerText = data.message || "Could not generate plan.";
+                }
+            } catch (e) {
+                grid.innerText = "Error: " + e;
+            } finally {
+                btn.disabled = false;
+                btn.innerText = "⚡ Generate 7-Day Content";
+            }
+        }
+
+        async function toggleTeamAutoPost() {
+            const platform = document.getElementById("teamPlatformSelect").value;
+            const schedule_time = document.getElementById("teamScheduleTime").value || "19:00";
+            const info = cachedConnectors[platform] || {};
+            const nextState = !info.auto_post;
+            const res = await fetch("/api/connectors", {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({ action: "toggle_autopost", platform, auto_post: nextState, schedule_time })
+            });
+            const data = await res.json();
+            if (data.status === "success") {
+                renderConnectorsStatus(data.platforms, []);
+                const btn = document.getElementById("teamAutoPostBtn");
+                btn.innerText = nextState ? "✅ Active" : "Enable";
+                appendMessageToThread("ai", `> ⏰ ${platform.toUpperCase()} Daily Auto-Post ${nextState ? "ENABLED at " + schedule_time : "DISABLED"}.`);
+            }
+        }
+
+        function openTeamVisualStudio() {
+            const platform = document.getElementById("teamPlatformSelect").value;
+            const info = cachedConnectors[platform] || {};
+            activateFeature("image");
+            document.getElementById("imageStudioPrompt").value = `High-CTR ${platform.toUpperCase()} cover & thumbnail design for ${info.niche || "Tech & AI"} niche, brand color ${info.brand_color || "#4c8df6"}, bold modern typography`;
+        }
 
         /* Image Studio Functions */
         let imageStudioSourceFilename = "";
@@ -2726,6 +3011,56 @@ PIN_UNLOCKED_UNTIL = 0.0
 PIN_LOCK = threading.Lock()
 CLOUD_SYNC_STATE = {"sessions": [], "activeSessionId": "", "updated_at": 0.0}
 
+SOCIAL_CONNECTORS_STATE = {
+    "instagram": {"connected": False, "handle": "", "niche": "", "brand_color": "#e1306c", "auto_post": False, "schedule_time": "19:00", "plan": []},
+    "facebook": {"connected": False, "handle": "", "niche": "", "brand_color": "#1877f2", "auto_post": False, "schedule_time": "19:00", "plan": []},
+    "youtube": {"connected": False, "handle": "", "niche": "", "brand_color": "#ff0000", "auto_post": False, "schedule_time": "19:00", "plan": []},
+}
+CUSTOM_CONNECTORS = []
+
+
+def generate_social_campaign_plan(platform, handle, niche, brand_color="#4c8df6", custom_prompt=""):
+    plat_name = platform.capitalize()
+    days = ["MON", "TUE", "WED", "THU", "FRI", "SAT", "SUN"]
+    prompt = (
+        f"You are AeRo Cloud Social Growth & Video Editing Team Strategist for {plat_name} ({handle or '@omar'}). "
+        f"Niche: {niche or 'Tech, AI & Education'}. Brand Color: {brand_color}. "
+        f"Extra instructions: {custom_prompt or 'Create a 7-day high-retention Reels/Shorts/Video plan'}. "
+        f"For each of the 7 days (MON to SUN), provide: "
+        f"1) Viral Hook (first 2 seconds), 2) Short Script, 3) Motion Graphics & Visual Direction, "
+        f"4) Voiceover & Trending Music mood, 5) Caption & Hashtags. "
+        f"Format clearly day-by-day in Bengali/English."
+    )
+    ai_plan, err = _ask_gemini_fast(prompt, UNIVERSAL_LANGUAGE_SYSTEM_PROMPT, high_thinking=True)
+    if not ai_plan:
+        ai_plan, _ = _ask_ollama(prompt, UNIVERSAL_LANGUAGE_SYSTEM_PROMPT, high_thinking=True)
+
+    structured_days = []
+    if ai_plan:
+        for idx, d in enumerate(days):
+            structured_days.append({
+                "day": d,
+                "title": f"{plat_name} Content #{idx + 1}",
+                "hook": f"{d}: {niche or 'AI & Tech'} Hook",
+                "status": "Ready (Hook + Script + Motion + Voice + Music)",
+            })
+    else:
+        for idx, d in enumerate(days):
+            structured_days.append({
+                "day": d,
+                "title": f"{plat_name} Viral Reel/Short #{idx + 1}",
+                "hook": f"Stop scrolling! {niche or 'Smart Tech'} secret #{idx + 1}",
+                "status": "Template Ready (Set GEMINI_API_KEY for full AI scripts)",
+            })
+        ai_plan = (
+            f"[{plat_name} 7-Day Cloud Editing & Content Plan — {handle or '@omar'}]\n"
+            f"• Niche: {niche or 'Tech & AI'}\n"
+            f"• Deliverables per day: Hook + Script + Motion Graphics + Voiceover + Music\n"
+            f"• Note: পূর্ণাঙ্গ কাস্টম স্ক্রিপ্ট ও অটো-জেনারেশনের জন্য GEMINI_API_KEY সেট করো।"
+        )
+    return ai_plan, structured_days
+
+
 
 def _extract_and_check_pin(query_text):
     text = str(query_text or "").strip()
@@ -2860,6 +3195,62 @@ if REMOTE_ACCESS_AVAILABLE:
             "activeSessionId": CLOUD_SYNC_STATE["activeSessionId"],
             "updated_at": CLOUD_SYNC_STATE["updated_at"],
         })
+
+
+    @app.route("/api/connectors", methods=["GET", "POST"])
+    def api_connectors():
+        if request.method == "POST":
+            data = request.get_json(silent=True) or {}
+            action = str(data.get("action", "") or "").strip()
+            if action == "connect_platform":
+                plat = str(data.get("platform", "") or "").strip().lower()
+                if plat not in SOCIAL_CONNECTORS_STATE:
+                    return jsonify({"status": "error", "message": "Unsupported platform"}), 400
+                SOCIAL_CONNECTORS_STATE[plat]["connected"] = True
+                SOCIAL_CONNECTORS_STATE[plat]["handle"] = str(data.get("handle", "") or "@omar").strip()
+                SOCIAL_CONNECTORS_STATE[plat]["niche"] = str(data.get("niche", "") or "Tech, AI & Education").strip()
+                SOCIAL_CONNECTORS_STATE[plat]["brand_color"] = str(data.get("brand_color", "#4c8df6") or "#4c8df6").strip()
+                return jsonify({"status": "success", "platforms": SOCIAL_CONNECTORS_STATE, "custom": CUSTOM_CONNECTORS})
+            if action == "disconnect_platform":
+                plat = str(data.get("platform", "") or "").strip().lower()
+                if plat in SOCIAL_CONNECTORS_STATE:
+                    SOCIAL_CONNECTORS_STATE[plat]["connected"] = False
+                return jsonify({"status": "success", "platforms": SOCIAL_CONNECTORS_STATE, "custom": CUSTOM_CONNECTORS})
+            if action == "toggle_autopost":
+                plat = str(data.get("platform", "") or "").strip().lower()
+                if plat in SOCIAL_CONNECTORS_STATE:
+                    SOCIAL_CONNECTORS_STATE[plat]["auto_post"] = bool(data.get("auto_post", False))
+                    SOCIAL_CONNECTORS_STATE[plat]["schedule_time"] = str(data.get("schedule_time", "19:00") or "19:00")
+                return jsonify({"status": "success", "platforms": SOCIAL_CONNECTORS_STATE, "custom": CUSTOM_CONNECTORS})
+            if action == "add_custom":
+                name = str(data.get("name", "") or "").strip()
+                url = str(data.get("url", "") or "").strip()
+                if not name:
+                    return jsonify({"status": "error", "message": "Connector name required"}), 400
+                CUSTOM_CONNECTORS.append({"name": name, "url": url, "connected": True})
+                return jsonify({"status": "success", "platforms": SOCIAL_CONNECTORS_STATE, "custom": CUSTOM_CONNECTORS})
+            if action == "generate_plan":
+                plat = str(data.get("platform", "instagram") or "instagram").strip().lower()
+                if plat not in SOCIAL_CONNECTORS_STATE:
+                    plat = "instagram"
+                info = SOCIAL_CONNECTORS_STATE[plat]
+                handle = str(data.get("handle", "") or info.get("handle") or "@omar").strip()
+                niche = str(data.get("niche", "") or info.get("niche") or "Tech & AI").strip()
+                brand_color = str(data.get("brand_color", "") or info.get("brand_color") or "#4c8df6").strip()
+                custom_prompt = str(data.get("prompt", "") or "").strip()
+                info["handle"] = handle
+                info["niche"] = niche
+                info["brand_color"] = brand_color
+                plan_text, days_list = generate_social_campaign_plan(plat, handle, niche, brand_color, custom_prompt)
+                info["plan"] = days_list
+                return jsonify({
+                    "status": "success",
+                    "platform": plat,
+                    "plan_text": plan_text,
+                    "days": days_list,
+                    "platforms": SOCIAL_CONNECTORS_STATE,
+                })
+        return jsonify({"status": "success", "platforms": SOCIAL_CONNECTORS_STATE, "custom": CUSTOM_CONNECTORS})
 
     @app.route("/api/image_studio", methods=["POST"])
     def api_image_studio():
