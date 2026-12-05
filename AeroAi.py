@@ -774,7 +774,7 @@ def _ask_gemini_fast(prompt, system_prompt, high_thinking=HIGH_THINKING_DEFAULT)
                     if genai_types is not None:
                         cfg_kwargs = {"system_instruction": effective_sys}
                         if hasattr(genai_types, "ThinkingConfig"):
-                            thinking_budget = 4096 if high_thinking else 0
+                            thinking_budget = 1024 if high_thinking else 0
                             cfg_kwargs["thinking_config"] = genai_types.ThinkingConfig(thinking_budget=thinking_budget)
                         cfg = genai_types.GenerateContentConfig(**cfg_kwargs)
                     resp = client.models.generate_content(
@@ -806,7 +806,7 @@ def _ask_gemini_fast(prompt, system_prompt, high_thinking=HIGH_THINKING_DEFAULT)
                     if api_ver == "v1beta":
                         payload["systemInstruction"] = {"parts": [{"text": effective_sys}]}
                         if high_thinking:
-                            payload["generationConfig"] = {"thinkingConfig": {"thinkingBudget": 4096}}
+                            payload["generationConfig"] = {"thinkingConfig": {"thinkingBudget": 1024}}
                     r = requests.post(
                         url,
                         headers={"Content-Type": "application/json", "x-goog-api-key": api_key},
@@ -2287,7 +2287,14 @@ HTML_INTERFACE = """<!DOCTYPE html>
         async function loadConnectorsState() {
             try {
                 const res = await fetch("/api/connectors");
-                const data = await res.json();
+                const rawText = await res.text();
+                let data = null;
+                try {
+                    data = JSON.parse(rawText);
+                } catch (_) {
+                    const cleanSnippet = rawText.replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim().slice(0, 180);
+                    throw new Error(`সার্ভার JSON-এর বদলে HTML দিয়েছে (HTTP ${res.status}): ${cleanSnippet || "Server restarting / wake-up"}`);
+                }
                 if (data.status === "success") {
                     renderConnectorsStatus(data.platforms, data.custom);
                 }
@@ -4104,12 +4111,33 @@ if REMOTE_ACCESS_AVAILABLE:
     def handle_500(e):
         return jsonify({"status": "error", "message": f"Internal Server Error: {e}"}), 500
 
-    @app.route("/ask", methods=['POST', 'OPTIONS'])
+    @app.after_request
+    def _add_json_and_cors_headers(response):
+        response.headers.setdefault("Access-Control-Allow-Origin", "*")
+        response.headers.setdefault("Access-Control-Allow-Headers", "Content-Type, Authorization, X-Aero-Token")
+        response.headers.setdefault("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
+        return response
+
+    @app.errorhandler(404)
+    def handle_404_json(e):
+        if request.path.startswith("/ask") or request.path.startswith("/api/"):
+            return jsonify({"status": "error", "message": f"Endpoint not found: {request.path}"}), 404
+        return render_template_string(HTML_INTERFACE), 200
+
+    @app.errorhandler(Exception)
+    def handle_any_exception_json(e):
+        if request.path.startswith("/ask") or request.path.startswith("/api/") or request.method == "POST":
+            return jsonify({"status": "error", "message": f"Server error: {e}"}), 500
+        return jsonify({"status": "error", "message": f"Server error: {e}"}), 500
+
+    @app.route("/ask", methods=['GET', 'POST', 'OPTIONS'])
     def phone_ask():
         if request.method == 'OPTIONS':
             return jsonify({"status": "ok"}), 200
+        if request.method == 'GET':
+            return jsonify({"status": "ok", "endpoint": "/ask", "methods": ["POST"]}), 200
         try:
-            data = request.get_json(silent=True)
+            data = request.get_json(silent=True, force=True)
             if not isinstance(data, dict):
                 data = request.form.to_dict() if request.form else {}
             query = str(data.get("query", "") or "").strip()
