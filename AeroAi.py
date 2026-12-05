@@ -1663,10 +1663,6 @@ HTML_INTERFACE = """<!DOCTYPE html>
                     <span class="nav-icon">💬</span>
                     <span class="hide-when-collapsed">Phone SMS Send</span>
                 </button>
-                <button type="button" class="nav-item" id="nav-tools" onclick="activateFeature('tools')">
-                    <span class="nav-icon">🔍</span>
-                    <span class="hide-when-collapsed">Media & SIM Check</span>
-                </button>
                 <button type="button" class="nav-item" id="nav-connectors" onclick="activateFeature('connectors')">
                     <span class="nav-icon">🔌</span>
                     <span class="hide-when-collapsed">Social Connectors</span>
@@ -1859,21 +1855,6 @@ HTML_INTERFACE = """<!DOCTYPE html>
                     <div id="smsStatusText" style="font-size:11.5px; color:#9aa0a6;">Gateway: Ready</div>
                 </div>
 
-                <!-- 4. Media & SIM OSINT Panel -->
-                <div class="feature-card" id="toolsFeatureCard" style="display:none;">
-                    <div class="feature-header">
-                        <span>🔍 Accurate Media & SIM Check</span>
-                        <button type="button" class="btn-ghost" style="padding:3px 8px;" onclick="closeFeatureDrawer()">✕</button>
-                    </div>
-                    <div style="display:flex; gap:6px;">
-                        <input type="text" id="targetInput" placeholder="017xxxxxxxx or @username">
-                        <button type="button" class="btn-accent" onclick="runOSINTScan()">Check SIM</button>
-                    </div>
-                    <div class="media-preview" id="media-output">Upload photo/video using 📎 Media button below</div>
-                    <button type="button" class="btn-ghost" id="socialCheckBtn" onclick="checkUploadedMediaSocial()" style="display:none;">🔍 Analyze Uploaded Photo</button>
-                    <div class="feature-header" style="margin-top:4px;"><span>📡 Connected GPS Devices</span></div>
-                    <div class="devices-box" id="device-list">Waiting for exact GPS lock...</div>
-                </div>
             </section>
 
             <!-- Main Chat Stage -->
@@ -1967,7 +1948,7 @@ HTML_INTERFACE = """<!DOCTYPE html>
 
         function closeFeatureDrawer(resetNav = true) {
             document.getElementById("featureDrawer").classList.remove("open");
-            ["imageStudioCard", "videoStudioCard", "smsFeatureCard", "toolsFeatureCard", "connectorsFeatureCard", "teamFeatureCard"].forEach(id => {
+            ["imageStudioCard", "videoStudioCard", "smsFeatureCard", "connectorsFeatureCard", "teamFeatureCard"].forEach(id => {
                 const el = document.getElementById(id);
                 if (el) el.style.display = "none";
             });
@@ -2001,9 +1982,6 @@ HTML_INTERFACE = """<!DOCTYPE html>
             } else if (feature === "sms") {
                 document.getElementById("smsFeatureCard").style.display = "flex";
                 setActiveNav("nav-sms");
-            } else if (feature === "tools") {
-                document.getElementById("toolsFeatureCard").style.display = "flex";
-                setActiveNav("nav-tools");
             } else if (feature === "connectors") {
                 document.getElementById("connectorsFeatureCard").style.display = "flex";
                 setActiveNav("nav-connectors");
@@ -3085,12 +3063,9 @@ HTML_INTERFACE = """<!DOCTYPE html>
                         player.style.display = "block";
                         appendMessageToThread("ai", "> Video uploaded & loaded into Video Editor: " + file.name);
                     } else {
-                        activateFeature("tools");
                         imageStudioSourceFilename = data.filename;
                         document.getElementById("imageStudioRefLabel").innerText = "Mode: Edit Pic (" + file.name + ")";
-                        document.getElementById("socialCheckBtn").style.display = "block";
-                        document.getElementById("media-output").innerHTML = `<img src="${data.url}" style="width:100%; height:100%; object-fit:cover; border-radius:8px;">`;
-                        appendMessageToThread("ai", "> Image uploaded (ready for Gemini Pic Edit or Analysis): " + file.name);
+                        appendMessageToThread("ai", "> Image uploaded (ready for Gemini Pic Edit): " + file.name);
                     }
                 } else {
                     appendMessageToThread("ai", "> Upload failed: " + data.message, "#f28b82");
@@ -3106,7 +3081,7 @@ HTML_INTERFACE = """<!DOCTYPE html>
                 appendMessageToThread("ai", "> আগে 📎 বাটন থেকে একটি ছবি আপলোড করো।");
                 return;
             }
-            const extraHint = document.getElementById("targetInput").value.trim() || document.getElementById("cmd").value.trim();
+            const extraHint = document.getElementById("cmd").value.trim();
             appendMessageToThread("user", ">> Analyze uploaded photo: " + lastUploadedMediaFile);
             try {
                 const res = await fetch("/check_media_social", {
@@ -3186,19 +3161,6 @@ HTML_INTERFACE = """<!DOCTYPE html>
                 }
                 cmdInput.focus();
             }
-        }
-
-        function runOSINTScan() {
-            const target = document.getElementById("targetInput").value.trim();
-            if (!target) return;
-            appendMessageToThread("user", ">> SIM Prefix Lookup: " + target);
-            fetch('/osint', {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ target: target })
-            })
-            .then(r => r.json())
-            .then(d => appendMessageToThread("ai", "> " + d.result));
         }
 
         let aeroRecognition = null;
@@ -4288,8 +4250,9 @@ def aero_pc_agent_loop():
 if __name__ == "__main__":
     print("Initializing Aero Ai Cloud & PC Terminal for Omar...")
 
-    threading.Thread(target=circular_monitor_loop, daemon=True).start()
-    threading.Thread(target=auto_post_scheduler_loop, daemon=True).start()
+    if not os.environ.get("RENDER"):
+        threading.Thread(target=circular_monitor_loop, daemon=True).start()
+        threading.Thread(target=auto_post_scheduler_loop, daemon=True).start()
 
     if os.environ.get("AERO_PC_AGENT", "0").strip() == "1":
         threading.Thread(target=aero_pc_agent_loop, daemon=True).start()
