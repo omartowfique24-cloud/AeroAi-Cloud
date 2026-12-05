@@ -717,60 +717,132 @@ def _resolve_ollama_model(host):
     return configured or "qwen2.5:3b"
 
 
+def _get_gemini_model_candidates():
+    env_model = (os.environ.get("GEMINI_MODEL", "") or "").strip()
+    candidates = []
+    for m in [
+        env_model,
+        GEMINI_MODEL_NAME,
+        "gemini-2.5-flash",
+        "gemini-2.0-flash",
+        "gemini-flash-latest",
+        "gemini-2.0-flash-lite",
+    ]:
+        mc = (m or "").strip()
+        if mc and mc not in candidates:
+            candidates.append(mc)
+    return candidates
+
+
+def _fetch_available_gemini_models(api_key):
+    found = []
+    for api_ver in ("v1beta", "v1"):
+        try:
+            r = requests.get(
+                f"https://generativelanguage.googleapis.com/{api_ver}/models",
+                headers={"x-goog-api-key": api_key},
+                timeout=10,
+            )
+            if r.ok:
+                for item in (r.json().get("models") or []):
+                    methods = item.get("supportedGenerationMethods") or []
+                    if "generateContent" in methods:
+                        raw_name = str(item.get("name") or "").replace("models/", "").strip()
+                        if raw_name and raw_name not in found:
+                            found.append(raw_name)
+        except Exception:
+            continue
+    return found
+
+
 def _ask_gemini_fast(prompt, system_prompt, high_thinking=HIGH_THINKING_DEFAULT):
     api_key = os.environ.get("GEMINI_API_KEY", "").strip() or GEMINI_API_KEY
     if not api_key:
         return None, "Gemini API Key সেট করা নেই।"
 
     effective_sys = system_prompt + (HIGH_THINKING_ADDON if high_thinking else "")
+    model_list = _get_gemini_model_candidates()
+    last_err = ""
+    any_404 = False
 
     if GEMINI_SDK_AVAILABLE and google_genai is not None:
         try:
             client = google_genai.Client(api_key=api_key)
-            cfg = None
-            if genai_types is not None:
-                thinking_budget = 4096 if high_thinking else 0
-                cfg = genai_types.GenerateContentConfig(
-                    system_instruction=effective_sys,
-                    thinking_config=genai_types.ThinkingConfig(thinking_budget=thinking_budget),
-                )
-            resp = client.models.generate_content(
-                model=GEMINI_MODEL_NAME,
-                contents=prompt if cfg else f"{effective_sys}\n\nUser: {prompt}",
-                config=cfg,
-            )
-            text = (getattr(resp, "text", None) or "").strip()
-            if text:
-                return text, None
+            for model_id in model_list:
+                try:
+                    cfg = None
+                    if genai_types is not None:
+                        cfg_kwargs = {"system_instruction": effective_sys}
+                        if hasattr(genai_types, "ThinkingConfig"):
+                            thinking_budget = 4096 if high_thinking else 0
+                            cfg_kwargs["thinking_config"] = genai_types.ThinkingConfig(thinking_budget=thinking_budget)
+                        cfg = genai_types.GenerateContentConfig(**cfg_kwargs)
+                    resp = client.models.generate_content(
+                        model=model_id,
+                        contents=prompt if cfg else f"{effective_sys}\n\nUser: {prompt}",
+                        config=cfg,
+                    )
+                    text = (getattr(resp, "text", None) or "").strip()
+                    if text:
+                        return text, None
+                except Exception as e:
+                    err_str = str(e)
+                    last_err = err_str
+                    if "404" in err_str or "NOT_FOUND" in err_str.upper():
+                        any_404 = True
+                    continue
         except Exception as e:
-            print(f"Gemini SDK error: {e}")
+            last_err = str(e)
 
-    try:
-        url = f"https://generativelanguage.googleapis.com/v1beta/models/{GEMINI_MODEL_NAME}:generateContent"
-        payload = {
-            "systemInstruction": {"parts": [{"text": effective_sys}]},
-            "contents": [{"parts": [{"text": prompt}]}],
-            "generationConfig": {
-                "thinkingConfig": {"thinkingBudget": 4096 if high_thinking else 0}
-            },
-        }
-        headers = {
-            "Content-Type": "application/json",
-            "x-goog-api-key": api_key,
-        }
-        r = requests.post(url, headers=headers, json=payload, timeout=20 if high_thinking else 12)
-        if r.ok:
-            data = r.json()
-            candidates = data.get("candidates") or []
-            if candidates:
-                parts = ((candidates[0].get("content") or {}).get("parts")) or []
-                txt = "".join(p.get("text", "") for p in parts if not p.get("thought")).strip()
-                if txt:
-                    return txt, None
-        return None, f"Gemini API HTTP {r.status_code}"
-    except Exception as e:
-        print(f"Gemini REST error: {e}")
-        return None, str(e)
+    def _try_rest_models(models_to_try):
+        nonlocal last_err, any_404
+        for model_id in models_to_try:
+            for api_ver in ("v1beta", "v1"):
+                try:
+                    url = f"https://generativelanguage.googleapis.com/{api_ver}/models/{model_id}:generateContent"
+                    payload = {
+                        "contents": [{"parts": [{"text": f"{effective_sys}\n\nUser: {prompt}" if api_ver == "v1" else prompt}]}],
+                    }
+                    if api_ver == "v1beta":
+                        payload["systemInstruction"] = {"parts": [{"text": effective_sys}]}
+                        if high_thinking:
+                            payload["generationConfig"] = {"thinkingConfig": {"thinkingBudget": 4096}}
+                    r = requests.post(
+                        url,
+                        headers={"Content-Type": "application/json", "x-goog-api-key": api_key},
+                        json=payload,
+                        timeout=20 if high_thinking else 12,
+                    )
+                    if r.ok:
+                        data = r.json()
+                        candidates = data.get("candidates") or []
+                        if candidates:
+                            parts = ((candidates[0].get("content") or {}).get("parts")) or []
+                            txt = "".join(p.get("text", "") for p in parts if not p.get("thought")).strip()
+                            if txt:
+                                return txt, None
+                    last_err = f"Gemini API HTTP {r.status_code} ({api_ver}/{model_id})"
+                    if r.status_code == 404:
+                        any_404 = True
+                        continue
+                except Exception as e:
+                    last_err = str(e)
+                    continue
+        return None, last_err
+
+    txt, err = _try_rest_models(model_list)
+    if txt:
+        return txt, None
+
+    if any_404:
+        discovered = [m for m in _fetch_available_gemini_models(api_key) if m not in model_list]
+        if discovered:
+            txt2, err2 = _try_rest_models(discovered[:5])
+            if txt2:
+                return txt2, None
+            return None, err2 or last_err
+
+    return None, err or last_err or "Gemini API থেকে সাড়া পাওয়া যায়নি।"
 
 
 def _ask_ollama(prompt, system_prompt="", high_thinking=HIGH_THINKING_DEFAULT):
