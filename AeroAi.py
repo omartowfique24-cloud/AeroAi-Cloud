@@ -14,6 +14,10 @@ import threading
 import time
 import urllib.parse
 import uuid
+try:
+    from zoneinfo import ZoneInfo
+except Exception:
+    ZoneInfo = None
 import webbrowser
 from email.message import EmailMessage
 import requests
@@ -1930,6 +1934,21 @@ HTML_INTERFACE = """<!DOCTYPE html>
 
 
         /* Social Connectors & Cloud Editing Team JS */
+        async function aeroReadConnectorJson(response) {
+            const raw = await response.text();
+            let data;
+            try {
+                data = raw ? JSON.parse(raw) : {};
+            } catch (_) {
+                const preview = raw.replace(/\s+/g, " ").slice(0, 180);
+                throw new Error(`/api/connectors returned HTML/non-JSON (HTTP ${response.status}). ${preview}. Check that the latest AeroAi.py is deployed on Render.`);
+            }
+            if (!response.ok) {
+                throw new Error(data.message || `Connector API failed (HTTP ${response.status})`);
+            }
+            return data;
+        }
+
         let cachedConnectors = {};
 
         function renderConnectorsStatus(platforms, customList = []) {
@@ -1984,7 +2003,7 @@ HTML_INTERFACE = """<!DOCTYPE html>
                 headers: { "Content-Type": "application/json" },
                 body: JSON.stringify({ action: "connect_platform", platform, handle, niche, brand_color })
             });
-            const data = await res.json();
+            const data = await aeroReadConnectorJson(res);
             if (data.status === "success") {
                 renderConnectorsStatus(data.platforms, data.custom);
                 appendMessageToThread("ai", `> 🔌 Connected to ${platform.toUpperCase()} (${handle}) | Niche: ${niche}`);
@@ -1998,7 +2017,7 @@ HTML_INTERFACE = """<!DOCTYPE html>
                 headers: { "Content-Type": "application/json" },
                 body: JSON.stringify({ action: "disconnect_platform", platform })
             });
-            const data = await res.json();
+            const data = await aeroReadConnectorJson(res);
             if (data.status === "success") {
                 renderConnectorsStatus(data.platforms, data.custom);
             }
@@ -2013,7 +2032,7 @@ HTML_INTERFACE = """<!DOCTYPE html>
                 headers: { "Content-Type": "application/json" },
                 body: JSON.stringify({ action: "add_custom", name, url })
             });
-            const data = await res.json();
+            const data = await aeroReadConnectorJson(res);
             if (data.status === "success") {
                 document.getElementById("customConnName").value = "";
                 document.getElementById("customConnUrl").value = "";
@@ -2084,7 +2103,7 @@ HTML_INTERFACE = """<!DOCTYPE html>
                     headers: { "Content-Type": "application/json" },
                     body: JSON.stringify({ action: "generate_plan", platform, prompt, video_type })
                 });
-                const data = await res.json();
+                const data = await aeroReadConnectorJson(res);
                 if (data.status === "success") {
                     renderConnectorsStatus(data.platforms, data.custom || []);
                     const cardsHtml = (data.days || []).map(d =>
@@ -2121,7 +2140,7 @@ HTML_INTERFACE = """<!DOCTYPE html>
                 headers: { "Content-Type": "application/json" },
                 body: JSON.stringify({ action: "toggle_autopost", platform, auto_post: nextState, schedule_time })
             });
-            const data = await res.json();
+            const data = await aeroReadConnectorJson(res);
             if (data.status === "success") {
                 renderConnectorsStatus(data.platforms, data.custom || []);
                 const btn = document.getElementById("teamAutoPostBtn");
@@ -2589,27 +2608,35 @@ CUSTOM_CONNECTORS = []
 CONNECTORS_LOCK = threading.Lock()
 
 
+def _bangladesh_now():
+    if ZoneInfo is not None:
+        return datetime.datetime.now(ZoneInfo("Asia/Dhaka"))
+    return datetime.datetime.utcnow() + datetime.timedelta(hours=6)
+
+
 def _tick_auto_post_scheduler():
-    now_hm = datetime.datetime.now().strftime("%H:%M")
-    today_str = datetime.datetime.now().strftime("%Y-%m-%d")
-    run_key = f"{today_str} {now_hm}"
+    # Render servers commonly use UTC; compare schedules in Bangladesh time.
+    now = _bangladesh_now()
+    now_hm = now.strftime("%H:%M")
+    run_key = now.strftime("%Y-%m-%d %H:%M")
     with CONNECTORS_LOCK:
         for plat, info in SOCIAL_CONNECTORS_STATE.items():
             if info.get("auto_post") and info.get("schedule_time") == now_hm and info.get("last_auto_run") != run_key:
                 info["last_auto_run"] = run_key
                 plan_items = info.get("plan") or []
                 next_item = plan_items[len(info.get("auto_queue") or []) % len(plan_items)] if plan_items else {
-                    "day": datetime.datetime.now().strftime("%a").upper(),
-                    "title": f"{plat.capitalize()} Scheduled Post",
+                    "day": now.strftime("%a").upper(),
+                    "title": f"{plat.capitalize()} Scheduled Content",
                     "hook": info.get("video_type") or info.get("niche") or "AI Video",
                 }
                 info.setdefault("auto_queue", []).append({
-                    "scheduled_for": run_key,
+                    "scheduled_for": run_key + " (Asia/Dhaka)",
                     "platform": plat,
                     "handle": info.get("handle") or "@omar",
                     "video_type": info.get("video_type") or "",
                     "item": next_item,
-                    "status": "Queued for Auto-Post (Ready)",
+                    # This app currently queues content; it does not publish to social APIs.
+                    "status": "Queued — publishing integration required",
                 })
 
 
@@ -2620,6 +2647,20 @@ def auto_post_scheduler_loop():
         except Exception as e:
             print(f"Auto-Post Scheduler Error: {e}")
         time.sleep(20)
+
+
+_AUTO_POST_THREAD_STARTED = False
+_AUTO_POST_THREAD_LOCK = threading.Lock()
+
+def start_auto_post_scheduler():
+    global _AUTO_POST_THREAD_STARTED
+    with _AUTO_POST_THREAD_LOCK:
+        if _AUTO_POST_THREAD_STARTED:
+            return
+        thread = threading.Thread(target=auto_post_scheduler_loop, name="AeroAutoPostScheduler", daemon=True)
+        thread.start()
+        _AUTO_POST_THREAD_STARTED = True
+        print("Aero content scheduler started (Asia/Dhaka; queue mode)", flush=True)
 
 
 def _build_local_7day_plan(platform, handle, niche, brand_color, custom_prompt, video_type=""):
@@ -2838,6 +2879,8 @@ if REMOTE_ACCESS_AVAILABLE:
             "updated_at": CLOUD_SYNC_STATE["updated_at"],
         })
 
+
+    start_auto_post_scheduler()
 
     @app.route("/api/connectors", methods=["GET", "POST"])
     def api_connectors():
@@ -3519,7 +3562,7 @@ if __name__ == "__main__":
 
     if not os.environ.get("RENDER"):
         threading.Thread(target=circular_monitor_loop, daemon=True).start()
-        threading.Thread(target=auto_post_scheduler_loop, daemon=True).start()
+    start_auto_post_scheduler()
 
     if os.environ.get("AERO_PC_AGENT", "0").strip() == "1":
         threading.Thread(target=aero_pc_agent_loop, daemon=True).start()
