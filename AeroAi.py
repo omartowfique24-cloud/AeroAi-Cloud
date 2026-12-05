@@ -463,229 +463,6 @@ def inspect_media_social_presence(filename, context_hint=""):
     return "\n".join(lines)
 
 
-def _find_uploaded_or_generated_path(filename):
-    safe_name = os.path.basename(str(filename or "").strip())
-    if not safe_name:
-        return None
-    for folder in (UPLOAD_FOLDER, GENERATED_FOLDER):
-        candidate = os.path.join(folder, safe_name)
-        if os.path.exists(candidate):
-            return candidate
-    return None
-
-
-def _render_local_fallback_image(prompt, source_filename=""):
-    """Fallback image builder when Gemini Image API hits 429 / Free Tier quota limit."""
-    try:
-        from PIL import Image, ImageDraw, ImageFont
-    except Exception:
-        return None
-
-    saved_fname = f"aero_img_{uuid.uuid4().hex[:10]}.png"
-    out_path = os.path.join(GENERATED_FOLDER, saved_fname)
-    src_path = _find_uploaded_or_generated_path(source_filename)
-
-    try:
-        if src_path and os.path.exists(src_path):
-            from PIL import ImageEnhance
-            img = Image.open(src_path).convert("RGB")
-            w, h = img.size
-            if max(w, h) > 1280:
-                scale = 1280.0 / max(w, h)
-                img = img.resize((max(1, int(w * scale)), max(1, int(h * scale))), Image.Resampling.LANCZOS)
-            low_p = (prompt or "").lower()
-            if any(k in low_p for k in ["bright", "light", "clear", "enhance", "4k", "hd"]):
-                img = ImageEnhance.Brightness(img).enhance(1.06)
-                img = ImageEnhance.Contrast(img).enhance(1.08)
-                img = ImageEnhance.Sharpness(img).enhance(1.15)
-            if any(k in low_p for k in ["black", "dark", "night", "moody"]):
-                overlay = Image.new("RGBA", img.size, (10, 12, 18, 70))
-                img = Image.alpha_composite(img.convert("RGBA"), overlay).convert("RGB")
-            img.save(out_path, format="PNG", quality=92)
-            return {"filename": saved_fname, "url": f"/aero_generated/{saved_fname}"}
-    except Exception:
-        pass
-
-    img = Image.new("RGB", (960, 540), (15, 23, 42))
-    draw = ImageDraw.Draw(img)
-    draw.rectangle([24, 24, 936, 516], outline=(76, 141, 246), width=3)
-    draw.text((54, 60), "Aero Ai — Preview Card", fill=(129, 201, 149))
-    wrapped = []
-    words = str(prompt or "Generated Visual").split()
-    line = ""
-    for w in words:
-        test = (line + " " + w).strip()
-        if len(test) > 52:
-            wrapped.append(line)
-            line = w
-        else:
-            line = test
-    if line:
-        wrapped.append(line)
-    y = 140
-    for ln in wrapped[:8]:
-        draw.text((54, y), ln, fill=(240, 244, 249))
-        y += 34
-    img.save(out_path, format="PNG")
-    return {"filename": saved_fname, "url": f"/aero_generated/{saved_fname}"}
-
-
-def generate_or_edit_image_cloud(prompt, source_filename=""):
-    """Gemini Native Image Generation & Editing with automatic model fallback and clean local preview."""
-    api_key = os.environ.get("GEMINI_API_KEY", "").strip() or GEMINI_API_KEY
-    clean_prompt = str(prompt or "").strip()
-    if not clean_prompt:
-        fb = _render_local_fallback_image("Aero Ai Visual", source_filename=source_filename)
-        if fb:
-            return True, "ছবি তৈরি হয়েছে ওমর!", fb
-        return False, "ছবি তৈরি বা এডিট করার জন্য বর্ণনা (prompt) লিখো।", None
-
-    src_path = _find_uploaded_or_generated_path(source_filename)
-    mode_label = "Edited" if src_path else "Generated"
-
-    if not api_key or not GEMINI_SDK_AVAILABLE or google_genai is None or genai_types is None:
-        fb = _render_local_fallback_image(clean_prompt, source_filename=source_filename)
-        if fb:
-            return True, f"Image {mode_label} successfully (local preview ready).", fb
-        return False, "ছবি তৈরি করা যায়নি।", None
-
-    model_candidates = []
-    for m in [GEMINI_IMAGE_MODEL, "gemini-2.5-flash-image", "imagen-3.0-generate-002"]:
-        m_clean = (m or "").strip()
-        if m_clean and m_clean not in model_candidates:
-            model_candidates.append(m_clean)
-
-    last_err = ""
-    try:
-        client = google_genai.Client(api_key=api_key)
-        contents = []
-        if src_path:
-            with open(src_path, "rb") as f:
-                img_bytes = f.read()
-            mime_type = _guess_mime_type(src_path)
-            contents.append(genai_types.Part.from_bytes(data=img_bytes[:8 * 1024 * 1024], mime_type=mime_type))
-        contents.append(clean_prompt)
-
-        for model_id in model_candidates:
-            try:
-                if "imagen" in model_id.lower() and not src_path and hasattr(client.models, "generate_images"):
-                    img_res = client.models.generate_images(
-                        model=model_id,
-                        prompt=clean_prompt,
-                        config=genai_types.GenerateImagesConfig(number_of_images=1, output_mime_type="image/png"),
-                    )
-                    gen_imgs = getattr(img_res, "generated_images", None) or []
-                    if gen_imgs:
-                        img_obj = getattr(gen_imgs[0], "image", None)
-                        raw_img_bytes = getattr(img_obj, "image_bytes", None)
-                        if raw_img_bytes:
-                            saved_fname = f"aero_img_{uuid.uuid4().hex[:10]}.png"
-                            out_path = os.path.join(GENERATED_FOLDER, saved_fname)
-                            with open(out_path, "wb") as out_f:
-                                out_f.write(raw_img_bytes)
-                            return True, f"Image {mode_label} successfully.", {
-                                "filename": saved_fname,
-                                "url": f"/aero_generated/{saved_fname}",
-                            }
-
-                response = client.models.generate_content(
-                    model=model_id,
-                    contents=contents,
-                    config=genai_types.GenerateContentConfig(
-                        response_modalities=["TEXT", "IMAGE"]
-                    ),
-                )
-                reply_notes = []
-                candidates = getattr(response, "candidates", None) or []
-                for cand in candidates:
-                    parts = getattr(getattr(cand, "content", None), "parts", None) or []
-                    for part in parts:
-                        if getattr(part, "text", None):
-                            reply_notes.append(part.text.strip())
-                        inline_data = getattr(part, "inline_data", None)
-                        if inline_data and getattr(inline_data, "data", None):
-                            out_mime = getattr(inline_data, "mime_type", "image/png") or "image/png"
-                            ext = ".jpg" if "jpeg" in out_mime else (".webp" if "webp" in out_mime else ".png")
-                            saved_fname = f"aero_img_{uuid.uuid4().hex[:10]}{ext}"
-                            out_path = os.path.join(GENERATED_FOLDER, saved_fname)
-                            with open(out_path, "wb") as out_f:
-                                out_f.write(inline_data.data)
-                            summary = f"Image {mode_label} successfully."
-                            if reply_notes:
-                                summary += " " + " ".join(reply_notes)
-                            return True, summary, {
-                                "filename": saved_fname,
-                                "url": f"/aero_generated/{saved_fname}",
-                            }
-            except Exception as inner_e:
-                last_err = str(inner_e)
-                continue
-    except Exception as e:
-        last_err = str(e)
-
-    fb = _render_local_fallback_image(clean_prompt, source_filename=source_filename)
-    if fb:
-        note = " (Cloud কোটা সীমিত থাকায় লোকাল প্রিভিউ ছবি তৈরি হয়েছে)" if ("429" in last_err or "quota" in last_err.lower() or "RESOURCE_EXHAUSTED" in last_err) else " (লোকাল ছবি তৈরি হয়েছে)"
-        return True, f"Image {mode_label} successfully{note}.", fb
-
-    return False, f"Image generation failed: {last_err[:180]}", None
-
-
-def generate_video_cloud(prompt, ref_image_filename=""):
-    """Google Veo Video Generation via google-genai SDK."""
-    api_key = os.environ.get("GEMINI_API_KEY", "").strip() or GEMINI_API_KEY
-    if not api_key:
-        return False, "GEMINI_API_KEY সেট করা নেই। API Key সেট করলে Cloud Video Generation চালু হবে।", None
-    if not GEMINI_SDK_AVAILABLE or google_genai is None or genai_types is None:
-        return False, "google-genai SDK ইনস্টল করা নেই (`pip install google-genai`)।", None
-
-    clean_prompt = str(prompt or "").strip()
-    if not clean_prompt:
-        return False, "ভিডিও তৈরি করার জন্য প্রম্পট লিখো।", None
-
-    try:
-        client = google_genai.Client(api_key=api_key)
-        kwargs = {"model": VEO_VIDEO_MODEL, "prompt": clean_prompt}
-
-        src_path = _find_uploaded_or_generated_path(ref_image_filename)
-        if src_path:
-            with open(src_path, "rb") as f:
-                img_bytes = f.read()
-            kwargs["image"] = genai_types.Image(
-                image_bytes=img_bytes[:8 * 1024 * 1024],
-                mime_type=_guess_mime_type(src_path),
-            )
-
-        operation = client.models.generate_videos(**kwargs)
-        deadline = time.time() + 150
-        while not getattr(operation, "done", False) and time.time() < deadline:
-            time.sleep(5)
-            operation = client.operations.get(operation)
-
-        if not getattr(operation, "done", False):
-            return False, "ভিডিও জেনারেশন এখনো প্রসেসিংয়ে আছে (সময় বেশি লাগছে)। কিছুক্ষণ পর আবার চেষ্টা করো।", None
-
-        resp = getattr(operation, "response", None)
-        gen_videos = getattr(resp, "generated_videos", None) or []
-        if not gen_videos:
-            return False, "Veo API থেকে কোনো ভিডিও পাওয়া যায়নি (তোমার API প্ল্যানে Veo অ্যাক্সেস আছে কি না চেক করো)।", None
-
-        vid_obj = gen_videos[0].video
-        saved_fname = f"aero_vid_{uuid.uuid4().hex[:10]}.mp4"
-        out_path = os.path.join(GENERATED_FOLDER, saved_fname)
-
-        if getattr(vid_obj, "video_bytes", None):
-            with open(out_path, "wb") as f:
-                f.write(vid_obj.video_bytes)
-        else:
-            client.files.download(file=vid_obj)
-            vid_obj.save(out_path)
-
-        return True, "AI ভিডিও সফলভাবে তৈরি হয়েছে!", {"filename": saved_fname, "url": f"/aero_generated/{saved_fname}"}
-    except Exception as e:
-        return False, f"Cloud Video Generation Error: {e}", None
-
-
 def get_prayer_times():
     return (
         "ওমর, লাইভ নামাজের সময়সূচি জানতে তোমার জেলার নাম বলো অথবা ইসলামিক ফাউন্ডেশনের সময়সূচি দেখে নাও "
@@ -1276,108 +1053,111 @@ def voice_listener_loop():
             time.sleep(1)
 
 
-class HologramHUD(QMainWindow):
-    def __init__(self):
-        super().__init__()
-        self.setWindowFlags(Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint)
-        self.setAttribute(Qt.WA_TranslucentBackground)
-        self.setGeometry(880, 110, 460, 490)
-        self.angle = 0.0
+if PYQT_AVAILABLE:
+    class HologramHUD(QMainWindow):
+        def __init__(self):
+            super().__init__()
+            self.setWindowFlags(Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint)
+            self.setAttribute(Qt.WA_TranslucentBackground)
+            self.setGeometry(880, 110, 460, 490)
+            self.angle = 0.0
 
-        self.cmd_input = QLineEdit(self)
-        self.cmd_input.setGeometry(30, 18, 400, 40)
-        self.cmd_input.setPlaceholderText("Ask AeRo Terminal: Study PDF, or query...")
-        self.cmd_input.setStyleSheet(
-            "background-color: rgba(5, 15, 30, 245); color: #00f0ff; "
-            "border: 2px solid #ff007f; border-radius: 12px; padding: 8px; font-family: Consolas; font-size: 13px;"
-        )
-        self.cmd_input.returnPressed.connect(self.handle_typed_command)
+            self.cmd_input = QLineEdit(self)
+            self.cmd_input.setGeometry(30, 18, 400, 40)
+            self.cmd_input.setPlaceholderText("Ask AeRo Terminal: Study PDF, or query...")
+            self.cmd_input.setStyleSheet(
+                "background-color: rgba(5, 15, 30, 245); color: #00f0ff; "
+                "border: 2px solid #ff007f; border-radius: 12px; padding: 8px; font-family: Consolas; font-size: 13px;"
+            )
+            self.cmd_input.returnPressed.connect(self.handle_typed_command)
 
-        self.exec_btn = QPushButton("AERO EXECUTE", self)
-        self.exec_btn.setGeometry(30, 64, 400, 36)
-        self.exec_btn.setStyleSheet(
-            "QPushButton { background: qlineargradient(x1:0, y1:0, x2:1, y2:0, stop:0 #ff007f, stop:1 #00f0ff); "
-            "color: #000; font-weight: bold; border-radius: 12px; font-family: Consolas; font-size: 13px; }"
-            "QPushButton:hover { background: #00f0ff; }"
-        )
-        self.exec_btn.clicked.connect(self.handle_typed_command)
+            self.exec_btn = QPushButton("AERO EXECUTE", self)
+            self.exec_btn.setGeometry(30, 64, 400, 36)
+            self.exec_btn.setStyleSheet(
+                "QPushButton { background: qlineargradient(x1:0, y1:0, x2:1, y2:0, stop:0 #ff007f, stop:1 #00f0ff); "
+                "color: #000; font-weight: bold; border-radius: 12px; font-family: Consolas; font-size: 13px; }"
+                "QPushButton:hover { background: #00f0ff; }"
+            )
+            self.exec_btn.clicked.connect(self.handle_typed_command)
 
-        self.reply_label = QLabel("Welcome back, Omar sir. AeRo Telemetry Radar Online.", self)
-        self.reply_label.setGeometry(30, 108, 400, 130)
-        self.reply_label.setWordWrap(True)
-        self.reply_label.setAlignment(Qt.AlignTop | Qt.AlignLeft)
-        self.reply_label.setStyleSheet(
-            "background-color: rgba(0, 0, 0, 230); color: #39ff14; "
-            "border: 2px solid rgba(255, 0, 127, 200); border-radius: 14px; padding: 10px; font-family: Consolas; font-size: 12px;"
-        )
+            self.reply_label = QLabel("Welcome back, Omar sir. AeRo Telemetry Radar Online.", self)
+            self.reply_label.setGeometry(30, 108, 400, 130)
+            self.reply_label.setWordWrap(True)
+            self.reply_label.setAlignment(Qt.AlignTop | Qt.AlignLeft)
+            self.reply_label.setStyleSheet(
+                "background-color: rgba(0, 0, 0, 230); color: #39ff14; "
+                "border: 2px solid rgba(255, 0, 127, 200); border-radius: 14px; padding: 10px; font-family: Consolas; font-size: 12px;"
+            )
 
-        self.timer = QTimer(self)
-        self.timer.timeout.connect(self.update_animation)
-        self.timer.start(1000)
-        comm.update_subtitle.connect(self.reply_label.setText)
-        self.drag_position = QPoint()
-        speak("Welcome back, Omar sir. AeRo radar telemetry system is online.")
+            self.timer = QTimer(self)
+            self.timer.timeout.connect(self.update_animation)
+            self.timer.start(1000)
+            comm.update_subtitle.connect(self.reply_label.setText)
+            self.drag_position = QPoint()
+            speak("Welcome back, Omar sir. AeRo radar telemetry system is online.")
 
-    def handle_typed_command(self):
-        text = self.cmd_input.text().strip()
-        if not text:
-            return
-        self.cmd_input.clear()
-        self.reply_label.setText(f"Omar: {text}")
-        threading.Thread(target=self.process_text_command, args=(text,), daemon=True).start()
+        def handle_typed_command(self):
+            text = self.cmd_input.text().strip()
+            if not text:
+                return
+            self.cmd_input.clear()
+            self.reply_label.setText(f"Omar: {text}")
+            threading.Thread(target=self.process_text_command, args=(text,), daemon=True).start()
 
-    def process_text_command(self, query):
-        is_safe, cleaned, threat_msg = scan_and_neutralize_threats(query)
-        if not is_safe:
-            speak(threat_msg)
-            return
-        handled, action_reply = control_laptop(cleaned)
-        if not handled:
-            speak(ask_ai_brain(cleaned, client_mode="pc", high_thinking=HIGH_THINKING_DEFAULT))
-        elif action_reply:
-            speak(action_reply)
+        def process_text_command(self, query):
+            is_safe, cleaned, threat_msg = scan_and_neutralize_threats(query)
+            if not is_safe:
+                speak(threat_msg)
+                return
+            handled, action_reply = control_laptop(cleaned)
+            if not handled:
+                speak(ask_ai_brain(cleaned, client_mode="pc", high_thinking=HIGH_THINKING_DEFAULT))
+            elif action_reply:
+                speak(action_reply)
 
-    def update_animation(self):
-        self.angle = (self.angle + 6.0) % 360
-        self.update()
+        def update_animation(self):
+            self.angle = (self.angle + 6.0) % 360
+            self.update()
 
-    def mousePressEvent(self, event):
-        if event.button() == Qt.LeftButton:
-            self.drag_position = event.globalPos() - self.frameGeometry().topLeft()
+        def mousePressEvent(self, event):
+            if event.button() == Qt.LeftButton:
+                self.drag_position = event.globalPos() - self.frameGeometry().topLeft()
 
-    def mouseMoveEvent(self, event):
-        if event.buttons() == Qt.LeftButton:
-            self.move(event.globalPos() - self.drag_position)
+        def mouseMoveEvent(self, event):
+            if event.buttons() == Qt.LeftButton:
+                self.move(event.globalPos() - self.drag_position)
 
-    def paintEvent(self, event):
-        painter = QPainter(self)
-        painter.setRenderHint(QPainter.Antialiasing)
-        cx, cy = 230, 365
-        center = QPoint(cx, cy)
+        def paintEvent(self, event):
+            painter = QPainter(self)
+            painter.setRenderHint(QPainter.Antialiasing)
+            cx, cy = 230, 365
+            center = QPoint(cx, cy)
 
-        painter.setPen(QPen(QColor(0, 240, 255, 110), 1.5, Qt.DashLine))
-        painter.drawEllipse(center, 115, 78)
-        painter.drawEllipse(center, 78, 115)
-        painter.setPen(QPen(QColor(0, 240, 255, 185), 2))
-        painter.drawEllipse(center, 95, 95)
-        rad = math.radians(self.angle)
-        painter.setBrush(QBrush(QColor(255, 0, 127)))
-        painter.drawEllipse(QPoint(cx + int(95 * math.cos(rad)), cy + int(95 * math.sin(rad))), 5, 5)
-        painter.setPen(QPen(QColor(255, 0, 127, 200), 2))
-        painter.drawEllipse(center, 65, 65)
+            painter.setPen(QPen(QColor(0, 240, 255, 110), 1.5, Qt.DashLine))
+            painter.drawEllipse(center, 115, 78)
+            painter.drawEllipse(center, 78, 115)
+            painter.setPen(QPen(QColor(0, 240, 255, 185), 2))
+            painter.drawEllipse(center, 95, 95)
+            rad = math.radians(self.angle)
+            painter.setBrush(QBrush(QColor(255, 0, 127)))
+            painter.drawEllipse(QPoint(cx + int(95 * math.cos(rad)), cy + int(95 * math.sin(rad))), 5, 5)
+            painter.setPen(QPen(QColor(255, 0, 127, 200), 2))
+            painter.drawEllipse(center, 65, 65)
 
-        now = datetime.datetime.now()
-        date_str = now.strftime("%d %b %Y").upper()
-        time_str = now.strftime("%H:%M:%S")
+            now = datetime.datetime.now()
+            date_str = now.strftime("%d %b %Y").upper()
+            time_str = now.strftime("%H:%M:%S")
 
-        painter.setFont(QFont("Consolas", 9, QFont.Bold))
-        painter.setPen(QColor(0, 240, 255))
-        painter.drawText(cx + 102, cy - 55, "RADAR: SECURE")
-        painter.drawText(cx + 102, cy + 65, "TEMP: 28°C")
+            painter.setFont(QFont("Consolas", 9, QFont.Bold))
+            painter.setPen(QColor(0, 240, 255))
+            painter.drawText(cx + 102, cy - 55, "RADAR: SECURE")
+            painter.drawText(cx + 102, cy + 65, "TEMP: 28°C")
 
-        painter.setPen(QColor(255, 0, 127))
-        painter.drawText(cx - 205, cy - 55, date_str)
-        painter.drawText(cx - 205, cy + 65, time_str)
+            painter.setPen(QColor(255, 0, 127))
+            painter.drawText(cx - 205, cy - 55, date_str)
+            painter.drawText(cx - 205, cy + 65, time_str)
+
+
 
 
 HTML_INTERFACE = """<!DOCTYPE html>
@@ -1651,14 +1431,6 @@ HTML_INTERFACE = """<!DOCTYPE html>
                     <span class="nav-icon">🌍</span>
                     <span class="hide-when-collapsed">3D Map</span>
                 </button>
-                <button type="button" class="nav-item" id="nav-image" onclick="activateFeature('image')">
-                    <span class="nav-icon">🎨</span>
-                    <span class="hide-when-collapsed">Pic Generate & Edit</span>
-                </button>
-                <button type="button" class="nav-item" id="nav-video" onclick="activateFeature('video')">
-                    <span class="nav-icon">🎬</span>
-                    <span class="hide-when-collapsed">Video Gen & Edit</span>
-                </button>
                 <button type="button" class="nav-item" id="nav-sms" onclick="activateFeature('sms')">
                     <span class="nav-icon">💬</span>
                     <span class="hide-when-collapsed">Phone SMS Send</span>
@@ -1756,7 +1528,6 @@ HTML_INTERFACE = """<!DOCTYPE html>
                     <textarea id="teamMegaPrompt" placeholder="অতিরিক্ত নির্দেশনা বা মেগা প্রম্পট (ঐচ্ছিক—AI কোটা কম থাকলেও স্ট্রাকচার ও লোকাল প্রম্পট তৈরি হবে)..."></textarea>
                     <div class="studio-row">
                         <button type="button" class="btn-accent" id="runTeamPlanBtn" onclick="generateCloudTeamPlan()">⚡ Generate 7-Day Content</button>
-                        <button type="button" class="btn-ghost" onclick="openTeamVisualStudio()">🎨 Make Thumbnail/Pic</button>
                     </div>
                     <div class="studio-row" style="justify-content:space-between; background:#1e1f20; padding:7px 10px; border-radius:10px;">
                         <span style="font-size:12px; color:#e3e3e3;">⏰ Auto-Post System</span>
@@ -1768,82 +1539,7 @@ HTML_INTERFACE = """<!DOCTYPE html>
                     <div id="teamWeekGrid" class="devices-box" style="max-height:185px;">ওমর, কোন টাইপ নিয়ে AI ভিডিও বানাবে তা সিলেক্ট করে 'Generate 7-Day Content' চাপো।</div>
                 </div>
 
-                <!-- 1. Gemini Image Generate & Edit Studio -->
-                <div class="feature-card" id="imageStudioCard" style="display:none;">
-                    <div class="feature-header">
-                        <span>🎨 Gemini Pic Generate & Edit</span>
-                        <button type="button" class="btn-ghost" style="padding:3px 8px;" onclick="closeFeatureDrawer()">✕</button>
-                    </div>
-                    <div class="studio-label">১) ছবি এডিট করতে চাইলে নিচ থেকে ছবি আপলোড করো (নতুন ছবির জন্য খালি রাখো):</div>
-                    <div class="studio-row">
-                        <input type="file" id="imageStudioFile" accept="image/*" style="display:none;" onchange="uploadImageForStudio(this)">
-                        <button type="button" class="btn-ghost" onclick="document.getElementById('imageStudioFile').click()">📁 Upload Pic to Edit</button>
-                        <button type="button" class="btn-ghost" onclick="clearStudioSourceImage()">Clear Ref</button>
-                    </div>
-                    <div id="imageStudioRefLabel" style="font-size:11.5px; color:#81c995;">Mode: New Pic Generate (Text-to-Image)</div>
-                    <textarea id="imageStudioPrompt" placeholder="যেমন: 'A futuristic 3D hologram laptop in Rangpur at night' অথবা আপলোড করা ছবিতে 'Change background to sunset beach'..."></textarea>
-                    <div class="studio-row">
-                        <button type="button" class="btn-accent" id="runImageStudioBtn" onclick="runGeminiImageStudio()">✨ Generate / Edit Pic</button>
-                        <a id="downloadStudioImgLink" href="#" download="aero_image.png" class="btn-ghost" style="display:none; text-decoration:none;">⬇️ Download</a>
-                    </div>
-                    <div class="media-preview" id="imageStudioPreview">Generated / Edited image will appear here</div>
-                </div>
-
-                <!-- 2. Video Generation & Video Editor Studio -->
-                <div class="feature-card" id="videoStudioCard" style="display:none;">
-                    <div class="feature-header">
-                        <span>🎬 Veo Video Gen & Browser Video Editor</span>
-                        <button type="button" class="btn-ghost" style="padding:3px 8px;" onclick="closeFeatureDrawer()">✕</button>
-                    </div>
-
-                    <div class="studio-label">A. AI Video Generation (Prompt / Reference Image):</div>
-                    <textarea id="videoGenPrompt" placeholder="ভিডিওর বর্ণনা লিখো (যেমন: 'Drone view of a green village river in Bangladesh at sunrise')..."></textarea>
-                    <div class="studio-row">
-                        <button type="button" class="btn-accent" id="runVideoGenBtn" onclick="runCloudVideoGenerate()">🎥 Generate AI Video</button>
-                    </div>
-
-                    <hr style="border:0; border-top:1px solid #2d2f31; width:100%; margin:4px 0;">
-
-                    <div class="studio-label">B. Video Editor (কনফার্মেশন নিয়ে Instagram / Facebook / YouTube-এর জন্য এডিট):</div>
-                    <select id="aeroEditPlatform">
-                        <option value="instagram">📸 Instagram</option>
-                        <option value="facebook">📘 Facebook</option>
-                        <option value="youtube">▶️ YouTube</option>
-                    </select>
-                    <div id="aeroVideoConfirmBox" class="devices-box" style="display:none; border-color:#f6ad55; color:#f6ad55;"></div>
-                    <div class="studio-row">
-                        <input type="file" id="videoEditorFileInput" accept="video/*" style="display:none;" onchange="loadVideoIntoEditor(this)">
-                        <button type="button" class="btn-ghost" onclick="document.getElementById('videoEditorFileInput').click()">📂 Load Video to Edit</button>
-                    </div>
-                    <video id="videoEditorPlayer" controls playsinline style="width:100%; max-height:190px; border-radius:10px; background:#000; display:none;"></video>
-                    <div class="studio-row">
-                        <input type="number" id="vidTrimStart" min="0" step="0.5" value="0" placeholder="Start (s)" style="width:48%;">
-                        <input type="number" id="vidTrimEnd" min="0" step="0.5" value="0" placeholder="End (s, 0=full)" style="width:48%;">
-                    </div>
-                    <div class="studio-row">
-                        <select id="vidFilterSelect" style="width:48%;" onchange="previewVideoEditorStyle()">
-                            <option value="none">Filter: Normal</option>
-                            <option value="contrast(1.25) saturate(1.3)">Vivid HD</option>
-                            <option value="grayscale(1)">Black & White</option>
-                            <option value="sepia(0.75)">Cinematic Warm</option>
-                            <option value="brightness(1.18) contrast(1.1)">Bright</option>
-                        </select>
-                        <select id="vidSpeedSelect" style="width:48%;" onchange="previewVideoEditorStyle()">
-                            <option value="1">Speed: 1.0x</option>
-                            <option value="0.5">Slow-Mo: 0.5x</option>
-                            <option value="1.5">Fast: 1.5x</option>
-                            <option value="2">2.0x</option>
-                        </select>
-                    </div>
-                    <input type="text" id="vidOverlayText" placeholder="Video Title / Watermark text (optional)">
-                    <div class="studio-row">
-                        <button type="button" class="btn-accent" id="exportEditedVideoBtn" onclick="exportEditedVideo()">🎞️ Render & Export Video</button>
-                        <a id="downloadEditedVideoLink" href="#" download="aero_edited_video.webm" class="btn-ghost" style="display:none; text-decoration:none;">⬇️ Save Video</a>
-                    </div>
-                    <div id="videoStudioStatus" style="font-size:11.5px; color:#9aa0a6;">Ready for AI generation or local video editing.</div>
-                </div>
-
-                <!-- 3. Phone SMS Panel -->
+                <!-- Phone SMS Panel -->
                 <div class="feature-card" id="smsFeatureCard" style="display:none;">
                     <div class="feature-header">
                         <span>📱 Direct Phone SMS Send</span>
@@ -1875,8 +1571,6 @@ HTML_INTERFACE = """<!DOCTYPE html>
 
                 <footer class="composer-wrap">
                     <form class="prompt-box" id="chat-form" onsubmit="event.preventDefault(); sendCommand();">
-                        <input type="file" id="mediaFileInput" accept="image/*,video/*" style="display:none;" onchange="uploadMediaFile(this)">
-                        <button type="button" class="btn-ghost" title="Upload Media" onclick="document.getElementById('mediaFileInput').click()">📎</button>
                         <input type="text" id="cmd" placeholder="Ask Aero Ai anything..." autocomplete="off">
                         <button type="button" class="btn-ghost" id="mic-btn" title="Voice Input" onclick="toggleVoice()">🎙️</button>
                         <button type="submit" id="send-btn" class="btn-accent">Send</button>
@@ -1948,7 +1642,7 @@ HTML_INTERFACE = """<!DOCTYPE html>
 
         function closeFeatureDrawer(resetNav = true) {
             document.getElementById("featureDrawer").classList.remove("open");
-            ["imageStudioCard", "videoStudioCard", "smsFeatureCard", "connectorsFeatureCard", "teamFeatureCard"].forEach(id => {
+            ["smsFeatureCard", "connectorsFeatureCard", "teamFeatureCard"].forEach(id => {
                 const el = document.getElementById(id);
                 if (el) el.style.display = "none";
             });
@@ -1973,13 +1667,7 @@ HTML_INTERFACE = """<!DOCTYPE html>
             close3DMapMode();
             closeFeatureDrawer(false);
             document.getElementById("featureDrawer").classList.add("open");
-            if (feature === "image") {
-                document.getElementById("imageStudioCard").style.display = "flex";
-                setActiveNav("nav-image");
-            } else if (feature === "video") {
-                document.getElementById("videoStudioCard").style.display = "flex";
-                setActiveNav("nav-video");
-            } else if (feature === "sms") {
+            if (feature === "sms") {
                 document.getElementById("smsFeatureCard").style.display = "flex";
                 setActiveNav("nav-sms");
             } else if (feature === "connectors") {
@@ -2055,7 +1743,6 @@ HTML_INTERFACE = """<!DOCTYPE html>
         const SESSIONS_STORAGE_KEY = "aero_gemini_sessions_v3";
         let chatSessions = [];
         let activeSessionId = "";
-        let lastUploadedMediaFile = "";
 
         function createDefaultSession(title = "Aero Ai Chat") {
             return {
@@ -2443,290 +2130,6 @@ HTML_INTERFACE = """<!DOCTYPE html>
             }
         }
 
-        function openTeamVisualStudio() {
-            const platform = document.getElementById("teamPlatformSelect").value;
-            const info = cachedConnectors[platform] || {};
-            activateFeature("image");
-            document.getElementById("imageStudioPrompt").value = `High-CTR ${platform.toUpperCase()} cover & thumbnail design for ${info.niche || "Tech & AI"} niche, brand color ${info.brand_color || "#4c8df6"}, bold modern typography`;
-        }
-
-        /* Image Studio Functions */
-        let imageStudioSourceFilename = "";
-
-        async function uploadImageForStudio(input) {
-            const file = input.files && input.files[0];
-            if (!file) return;
-            const formData = new FormData();
-            formData.append("file", file);
-            document.getElementById("imageStudioRefLabel").innerText = "Uploading reference image...";
-            try {
-                const res = await fetch("/upload_media", { method: "POST", body: formData });
-                const data = await res.json();
-                if (data.status === "success" && data.type === "image") {
-                    imageStudioSourceFilename = data.filename;
-                    lastUploadedMediaFile = data.filename;
-                    document.getElementById("imageStudioRefLabel").innerText = "Mode: Edit Pic (" + file.name + ")";
-                    document.getElementById("imageStudioPreview").innerHTML = `<img src="${data.url}" style="width:100%; height:100%; object-fit:contain;">`;
-                } else {
-                    document.getElementById("imageStudioRefLabel").innerText = "Upload failed: " + (data.message || "Error");
-                }
-            } catch (e) {
-                document.getElementById("imageStudioRefLabel").innerText = "Upload error: " + e;
-            }
-            input.value = "";
-        }
-
-        function clearStudioSourceImage() {
-            imageStudioSourceFilename = "";
-            document.getElementById("imageStudioRefLabel").innerText = "Mode: New Pic Generate (Text-to-Image)";
-            document.getElementById("imageStudioPreview").innerText = "Generated / Edited image will appear here";
-        }
-
-        async function runGeminiImageStudio() {
-            const prompt = document.getElementById("imageStudioPrompt").value.trim();
-            const btn = document.getElementById("runImageStudioBtn");
-            const preview = document.getElementById("imageStudioPreview");
-            const dlLink = document.getElementById("downloadStudioImgLink");
-            if (!prompt) {
-                preview.innerText = "আগে ছবির প্রম্পট লিখো!";
-                return;
-            }
-            btn.disabled = true;
-            btn.innerText = "⏳ Processing...";
-            preview.innerText = "Gemini Image Engine কাজ করছে...";
-            try {
-                const res = await fetch("/api/image_studio", {
-                    method: "POST",
-                    headers: { "Content-Type": "application/json" },
-                    body: JSON.stringify({ prompt: prompt, source_filename: imageStudioSourceFilename })
-                });
-                const data = await res.json();
-                if (data.status === "success" && data.url) {
-                    preview.innerHTML = `<img src="${data.url}" style="width:100%; height:100%; object-fit:contain;">`;
-                    dlLink.href = data.url;
-                    dlLink.download = data.filename || "aero_image.png";
-                    dlLink.style.display = "inline-block";
-                    imageStudioSourceFilename = data.filename || imageStudioSourceFilename;
-                    document.getElementById("imageStudioRefLabel").innerText = "Mode: Edit Pic (" + imageStudioSourceFilename + ")";
-                    appendMessageToThread("ai", "> 🎨 " + data.message, "", { imageUrl: data.url });
-                } else {
-                    preview.innerText = data.message || "Image generation failed.";
-                    appendMessageToThread("ai", "> ⚠️ " + (data.message || "Image studio error"), "#f6ad55");
-                }
-            } catch (e) {
-                preview.innerText = "Network error: " + e;
-            } finally {
-                btn.disabled = false;
-                btn.innerText = "✨ Generate / Edit Pic";
-            }
-        }
-
-        /* Video Studio Functions */
-        async function runCloudVideoGenerate() {
-            const prompt = document.getElementById("videoGenPrompt").value.trim();
-            const btn = document.getElementById("runVideoGenBtn");
-            const statusEl = document.getElementById("videoStudioStatus");
-            if (!prompt) {
-                statusEl.innerText = "ভিডিও তৈরির জন্য প্রম্পট লিখো।";
-                return;
-            }
-            btn.disabled = true;
-            btn.innerText = "⏳ Generating...";
-            statusEl.innerText = "Veo Video Engine ভিডিও তৈরি করছে (১-২ মিনিট সময় লাগতে পারে)...";
-            try {
-                const res = await fetch("/api/video_generate", {
-                    method: "POST",
-                    headers: { "Content-Type": "application/json" },
-                    body: JSON.stringify({ prompt: prompt, ref_image: imageStudioSourceFilename })
-                });
-                const data = await res.json();
-                if (data.status === "success" && data.url) {
-                    statusEl.innerText = data.message;
-                    const player = document.getElementById("videoEditorPlayer");
-                    player.src = data.url;
-                    player.style.display = "block";
-                    appendMessageToThread("ai", "> 🎬 " + data.message, "", { videoUrl: data.url });
-                } else {
-                    statusEl.innerText = data.message || "Video generation unavailable.";
-                    appendMessageToThread("ai", "> ⚠️ " + (data.message || "Video generation unavailable."), "#f6ad55");
-                }
-            } catch (e) {
-                statusEl.innerText = "Video Gen error: " + e;
-            } finally {
-                btn.disabled = false;
-                btn.innerText = "🎥 Generate AI Video";
-            }
-        }
-
-        function loadVideoIntoEditor(input) {
-            const file = input.files && input.files[0];
-            if (!file) return;
-            const url = URL.createObjectURL(file);
-            const player = document.getElementById("videoEditorPlayer");
-            player.src = url;
-            player.style.display = "block";
-            document.getElementById("videoStudioStatus").innerText = "Loaded: " + file.name + " — Ready to Trim/Filter/Export.";
-            input.value = "";
-        }
-
-        function previewVideoEditorStyle() {
-            const player = document.getElementById("videoEditorPlayer");
-            const filterVal = document.getElementById("vidFilterSelect").value;
-            const speedVal = parseFloat(document.getElementById("vidSpeedSelect").value || "1");
-            player.style.filter = filterVal;
-            player.playbackRate = speedVal;
-        }
-
-        let aeroVideoEditConfirmed = false;
-
-        async function approveAeroVideoEdit(confirmId = "") {
-            const plat = document.getElementById("aeroEditPlatform")?.value || "instagram";
-            try {
-                await fetch("/api/video_edit_confirm", {
-                    method: "POST",
-                    headers: { "Content-Type": "application/json" },
-                    body: JSON.stringify({ action: "approve", confirm_id: confirmId, platform: plat, confirmed: true })
-                });
-            } catch (_) {}
-            aeroVideoEditConfirmed = true;
-            exportEditedVideo(true);
-        }
-
-        function cancelAeroVideoEdit() {
-            aeroVideoEditConfirmed = false;
-            const box = document.getElementById("aeroVideoConfirmBox");
-            if (box) box.style.display = "none";
-            document.getElementById("videoStudioStatus").innerText = "ভিডিও এডিট বাতিল করা হয়েছে ওমর।";
-        }
-
-        async function exportEditedVideo(skipConfirm = false) {
-            const player = document.getElementById("videoEditorPlayer");
-            const statusEl = document.getElementById("videoStudioStatus");
-            const btn = document.getElementById("exportEditedVideoBtn");
-            const dlLink = document.getElementById("downloadEditedVideoLink");
-            const confirmBox = document.getElementById("aeroVideoConfirmBox");
-            const plat = document.getElementById("aeroEditPlatform")?.value || "instagram";
-
-            if (!player.src) {
-                statusEl.innerText = "আগে 'Load Video to Edit' থেকে একটি ভিডিও লোড করো।";
-                return;
-            }
-            if (!window.MediaRecorder) {
-                statusEl.innerText = "এই ব্রাউজারে ভিডিও রেন্ডারিং (MediaRecorder) সাপোর্ট নেই।";
-                return;
-            }
-
-            const startSec = Math.max(0, parseFloat(document.getElementById("vidTrimStart").value || "0"));
-            const rawEndSec = parseFloat(document.getElementById("vidTrimEnd").value || "0");
-            const filterVal = document.getElementById("vidFilterSelect").value;
-            const speedVal = parseFloat(document.getElementById("vidSpeedSelect").value || "1");
-            const overlayTxt = document.getElementById("vidOverlayText").value.trim();
-
-            if (!skipConfirm && !aeroVideoEditConfirmed) {
-                let cid = "";
-                let promptText = `ওমর, ${plat.toUpperCase()}-এর জন্য ভিডিও এডিট শুরু করার আগে কনফার্মেশন দাও: Trim ${startSec}s-${rawEndSec || "end"}s, Speed ${speedVal}x, Filter ${filterVal}, Text "${overlayTxt || "None"}"। এডিট শুরু করব?`;
-                try {
-                    const res = await fetch("/api/video_edit_confirm", {
-                        method: "POST",
-                        headers: { "Content-Type": "application/json" },
-                        body: JSON.stringify({
-                            action: "request_confirm",
-                            platform: plat,
-                            edit_spec: { start: startSec, end: rawEndSec, filter: filterVal, speed: speedVal, overlay_text: overlayTxt }
-                        })
-                    });
-                    const d = await res.json();
-                    cid = d.confirm_id || "";
-                    if (d.message) promptText = d.message;
-                } catch (_) {}
-                if (confirmBox) {
-                    confirmBox.style.display = "block";
-                    confirmBox.innerHTML =
-                        `<div>${escapeHtml(promptText)}</div>` +
-                        `<div style="margin-top:6px; display:flex; gap:6px;">` +
-                        `<button type="button" class="btn-accent" onclick="approveAeroVideoEdit('${escapeHtml(cid)}')">✅ কনফার্ম ও এডিট করো</button>` +
-                        `<button type="button" class="btn-ghost" onclick="cancelAeroVideoEdit()">✕ বাতিল</button>` +
-                        `</div>`;
-                }
-                appendMessageToThread("ai", "> 🎬 " + promptText);
-                return;
-            }
-
-            aeroVideoEditConfirmed = false;
-            if (confirmBox) confirmBox.style.display = "none";
-
-            btn.disabled = true;
-            btn.innerText = "⏳ Rendering...";
-            statusEl.innerText = `${plat.toUpperCase()}-এর জন্য ভিডিও এডিট ও রেন্ডার হচ্ছে...`;
-
-            try {
-                await new Promise(resolve => {
-                    if (player.readyState >= 1) resolve();
-                    else player.onloadedmetadata = resolve;
-                });
-
-                const startSec = Math.max(0, parseFloat(document.getElementById("vidTrimStart").value || "0"));
-                const rawEndSec = parseFloat(document.getElementById("vidTrimEnd").value || "0");
-                const endSec = (rawEndSec > startSec && rawEndSec <= player.duration) ? rawEndSec : player.duration;
-                const filterVal = document.getElementById("vidFilterSelect").value;
-                const speedVal = parseFloat(document.getElementById("vidSpeedSelect").value || "1");
-                const overlayTxt = document.getElementById("vidOverlayText").value.trim();
-
-                const canvas = document.createElement("canvas");
-                canvas.width = player.videoWidth || 640;
-                canvas.height = player.videoHeight || 360;
-                const ctx = canvas.getContext("2d");
-
-                const stream = canvas.captureStream(30);
-                const recorder = new MediaRecorder(stream, { mimeType: "video/webm" });
-                const chunks = [];
-                recorder.ondataavailable = e => { if (e.data && e.data.size > 0) chunks.push(e.data); };
-
-                const donePromise = new Promise(resolve => {
-                    recorder.onstop = () => {
-                        const blob = new Blob(chunks, { type: "video/webm" });
-                        const outUrl = URL.createObjectURL(blob);
-                        dlLink.href = outUrl;
-                        dlLink.style.display = "inline-block";
-                        statusEl.innerText = "✅ ভিডিও এডিট সম্পন্ন! 'Save Video' বাটনে ক্লিক করে ডাউনলোড করো।";
-                        appendMessageToThread("ai", "> 🎞️ ভিডিও এডিট সম্পন্ন হয়েছে!", "", { videoUrl: outUrl });
-                        resolve();
-                    };
-                });
-
-                player.currentTime = startSec;
-                player.playbackRate = speedVal;
-                await player.play();
-                recorder.start();
-
-                const drawFrame = () => {
-                    if (player.paused || player.ended || player.currentTime >= endSec) {
-                        player.pause();
-                        if (recorder.state !== "inactive") recorder.stop();
-                        return;
-                    }
-                    ctx.filter = filterVal;
-                    ctx.drawImage(player, 0, 0, canvas.width, canvas.height);
-                    ctx.filter = "none";
-                    if (overlayTxt) {
-                        ctx.font = "bold 24px Segoe UI, sans-serif";
-                        ctx.fillStyle = "rgba(0,0,0,0.55)";
-                        ctx.fillRect(16, canvas.height - 54, ctx.measureText(overlayTxt).width + 24, 38);
-                        ctx.fillStyle = "#ffffff";
-                        ctx.fillText(overlayTxt, 28, canvas.height - 28);
-                    }
-                    requestAnimationFrame(drawFrame);
-                };
-                requestAnimationFrame(drawFrame);
-                await donePromise;
-            } catch (e) {
-                statusEl.innerText = "Video render error: " + e;
-            } finally {
-                btn.disabled = false;
-                btn.innerText = "🎞️ Render & Export Video";
-            }
-        }
-
         /* High-Accuracy GPS Location Fix */
         async function applyExactCoordsToMap(lat, lon, accuracyMeters = null) {
             const accLabel = accuracyMeters !== null ? ` (±${Math.round(accuracyMeters)}m)` : "";
@@ -3044,58 +2447,6 @@ HTML_INTERFACE = """<!DOCTYPE html>
         }
         refreshDevices();
 
-        async function uploadMediaFile(input) {
-            const file = input.files && input.files[0];
-            if (!file) return;
-            const formData = new FormData();
-            formData.append("file", file);
-
-            appendMessageToThread("user", ">> Uploading media: " + file.name);
-            try {
-                const res = await fetch("/upload_media", { method: "POST", body: formData });
-                const data = await res.json();
-                if (data.status === "success") {
-                    lastUploadedMediaFile = data.filename || file.name;
-                    if (data.type === "video") {
-                        activateFeature("video");
-                        const player = document.getElementById("videoEditorPlayer");
-                        player.src = data.url;
-                        player.style.display = "block";
-                        appendMessageToThread("ai", "> Video uploaded & loaded into Video Editor: " + file.name);
-                    } else {
-                        imageStudioSourceFilename = data.filename;
-                        document.getElementById("imageStudioRefLabel").innerText = "Mode: Edit Pic (" + file.name + ")";
-                        appendMessageToThread("ai", "> Image uploaded (ready for Gemini Pic Edit): " + file.name);
-                    }
-                } else {
-                    appendMessageToThread("ai", "> Upload failed: " + data.message, "#f28b82");
-                }
-            } catch (err) {
-                appendMessageToThread("ai", "> Media upload error!", "#f28b82");
-            }
-            input.value = "";
-        }
-
-        async function checkUploadedMediaSocial() {
-            if (!lastUploadedMediaFile) {
-                appendMessageToThread("ai", "> আগে 📎 বাটন থেকে একটি ছবি আপলোড করো।");
-                return;
-            }
-            const extraHint = document.getElementById("cmd").value.trim();
-            appendMessageToThread("user", ">> Analyze uploaded photo: " + lastUploadedMediaFile);
-            try {
-                const res = await fetch("/check_media_social", {
-                    method: "POST",
-                    headers: { "Content-Type": "application/json" },
-                    body: JSON.stringify({ filename: lastUploadedMediaFile, hint: extraHint })
-                });
-                const data = await res.json();
-                appendMessageToThread("ai", "> " + (data.report || data.message || "No report."));
-            } catch (err) {
-                appendMessageToThread("ai", "> Media analysis error: " + err, "#f28b82");
-            }
-        }
-
         async function sendCommand() {
             const cmdInput = document.getElementById("cmd");
             const sendBtn = document.getElementById("send-btn");
@@ -3121,7 +2472,6 @@ HTML_INTERFACE = """<!DOCTYPE html>
                         query: text,
                         client_mode: isPhoneClient ? "phone" : "desktop",
                         high_thinking: highThinkingEnabled,
-                        source_image: imageStudioSourceFilename
                     }),
                     signal: controller.signal
                 });
@@ -3141,10 +2491,7 @@ HTML_INTERFACE = """<!DOCTYPE html>
                     throw new Error(data.message || data.reply || `API request failed (HTTP ${res.status}).`);
                 }
                 const replyText = data.reply || data.message || "No response.";
-                appendMessageToThread("ai", "> AeRo: " + replyText, "", {
-                    imageUrl: data.image_url || "",
-                    videoUrl: data.video_url || ""
-                });
+                appendMessageToThread("ai", "> AeRo: " + replyText);
                 if (data.map_url) {
                     let targetMapUrl = data.map_url;
                     try {
@@ -3585,70 +2932,6 @@ if REMOTE_ACCESS_AVAILABLE:
                 })
         return jsonify({"status": "success", "platforms": SOCIAL_CONNECTORS_STATE, "custom": CUSTOM_CONNECTORS})
 
-    @app.route("/api/image_studio", methods=["POST"])
-    def api_image_studio():
-        data = request.get_json(silent=True) or {}
-        prompt = str(data.get("prompt", "") or "").strip()
-        source_filename = str(data.get("source_filename", "") or "").strip()
-        ok, msg, info = generate_or_edit_image_cloud(prompt, source_filename=source_filename)
-        if ok and info:
-            return jsonify({"status": "success", "message": msg, "filename": info["filename"], "url": info["url"]})
-        return jsonify({"status": "error", "message": msg}), 400
-
-    VIDEO_EDIT_PENDING = {}
-    VIDEO_EDIT_PENDING_LOCK = threading.Lock()
-
-    @app.route("/api/video_edit_confirm", methods=["POST"])
-    def api_video_edit_confirm():
-        data = request.get_json(silent=True) or {}
-        action = str(data.get("action", "") or "").strip().lower()
-        platform = str(data.get("platform", "instagram") or "instagram").strip().lower()
-        if platform not in {"instagram", "facebook", "youtube"}:
-            platform = "instagram"
-        edit_spec = data.get("edit_spec") if isinstance(data.get("edit_spec"), dict) else {}
-
-        if action == "request_confirm":
-            confirm_id = uuid.uuid4().hex[:10]
-            msg = (
-                f"ওমর, {platform.upper()}-এর জন্য ভিডিও এডিট শুরু করার আগে কনফার্মেশন চাওয়া হচ্ছে:\n"
-                f"• Platform: {platform.upper()}\n"
-                f"• Trim: {edit_spec.get('start', 0)}s -> {edit_spec.get('end', 'end')}s | Speed: {edit_spec.get('speed', 1)}x\n"
-                f"• Filter: {edit_spec.get('filter', 'none')} | Text: {edit_spec.get('overlay_text') or 'None'}\n"
-                f"এই সেটিংস অনুযায়ী ভিডিও এডিট শুরু করব?"
-            )
-            with VIDEO_EDIT_PENDING_LOCK:
-                VIDEO_EDIT_PENDING[confirm_id] = {
-                    "platform": platform,
-                    "edit_spec": edit_spec,
-                    "confirmed": False,
-                    "ts": time.time(),
-                }
-            return jsonify({"status": "pending_confirmation", "confirm_id": confirm_id, "message": msg})
-
-        if action == "approve":
-            confirm_id = str(data.get("confirm_id", "") or "").strip()
-            with VIDEO_EDIT_PENDING_LOCK:
-                if confirm_id and confirm_id in VIDEO_EDIT_PENDING:
-                    VIDEO_EDIT_PENDING[confirm_id]["confirmed"] = True
-            return jsonify({
-                "status": "confirmed",
-                "confirmed": True,
-                "platform": platform,
-                "message": f"কনফার্মেশন সম্পন্ন হয়েছে ওমর! এখন {platform.upper()}-এর ভিডিও এডিট রেন্ডার করা হচ্ছে।",
-            })
-
-        return jsonify({"status": "error", "message": "Invalid action"}), 400
-
-    @app.route("/api/video_generate", methods=["POST"])
-    def api_video_generate():
-        data = request.get_json(silent=True) or {}
-        prompt = str(data.get("prompt", "") or "").strip()
-        ref_image = str(data.get("ref_image", "") or "").strip()
-        ok, msg, info = generate_video_cloud(prompt, ref_image_filename=ref_image)
-        if ok and info:
-            return jsonify({"status": "success", "message": msg, "filename": info["filename"], "url": info["url"]})
-        return jsonify({"status": "error", "message": msg}), 400
-
     @app.route("/pc/next", methods=["GET"])
     def pc_bridge_next():
         if not _bridge_auth_ok():
@@ -3676,6 +2959,17 @@ if REMOTE_ACCESS_AVAILABLE:
         if not _bridge_auth_ok():
             return jsonify({"status": "unauthorized"}), 401
         return jsonify({"status": "online"})
+    @app.route("/healthz", methods=["GET"])
+    @app.route("/api/health", methods=["GET"])
+    def aero_health_check():
+        return jsonify({
+            "status": "ok",
+            "service": "Aero AI",
+            "api": "online",
+            "ask_route": any(rule.rule == "/ask" for rule in app.url_map.iter_rules()),
+            "ollama_sdk": bool(OLLAMA_SDK_AVAILABLE),
+            "gemini_sdk": bool(GEMINI_SDK_AVAILABLE),
+        }), 200
 
     @app.route("/aero ai")
     @app.route("/aero-ai")
@@ -3689,37 +2983,6 @@ if REMOTE_ACCESS_AVAILABLE:
             "status": "success",
             "cameras": PUBLIC_CAMERA_LOCATIONS,
             "directory": get_public_camera_directory()
-        })
-
-    @app.route("/aero_uploads/<path:filename>")
-    def serve_uploaded_media(filename):
-        return send_from_directory(UPLOAD_FOLDER, filename)
-
-    @app.route("/aero_generated/<path:filename>")
-    def serve_generated_media(filename):
-        return send_from_directory(GENERATED_FOLDER, filename)
-
-    @app.route("/upload_media", methods=["POST"])
-    def upload_media():
-        if "file" not in request.files:
-            return jsonify({"status": "error", "message": "No file selected"}), 400
-        f = request.files["file"]
-        if not f.filename:
-            return jsonify({"status": "error", "message": "Empty filename"}), 400
-        ext = os.path.splitext(f.filename)[1].lower()
-        allowed_img = {".jpg", ".jpeg", ".png", ".gif", ".webp"}
-        allowed_vid = {".mp4", ".webm", ".mov", ".mkv"}
-        if ext not in allowed_img and ext not in allowed_vid:
-            return jsonify({"status": "error", "message": "Unsupported file type"}), 400
-        safe_fname = f"{uuid.uuid4().hex[:8]}_{re.sub(r'[^a-zA-Z0-9._-]', '_', f.filename)}"
-        save_path = os.path.join(UPLOAD_FOLDER, safe_fname)
-        f.save(save_path)
-        media_type = "video" if ext in allowed_vid else "image"
-        return jsonify({
-            "status": "success",
-            "type": media_type,
-            "filename": safe_fname,
-            "url": f"/aero_uploads/{safe_fname}"
         })
 
     @app.route("/check_media_social", methods=["POST"])
@@ -4089,6 +3352,8 @@ if REMOTE_ACCESS_AVAILABLE:
 
     @app.after_request
     def _add_json_and_cors_headers(response):
+        if request.path.startswith("/api/") or request.path == "/ask" or request.path == "/healthz":
+            response.headers["Cache-Control"] = "no-store, no-cache, must-revalidate, max-age=0"
         response.headers.setdefault("Access-Control-Allow-Origin", "*")
         response.headers.setdefault("Access-Control-Allow-Headers", "Content-Type, Authorization, X-Aero-Token")
         response.headers.setdefault("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
@@ -4112,6 +3377,7 @@ if REMOTE_ACCESS_AVAILABLE:
             return jsonify({"status": "ok"}), 200
         if request.method == 'GET':
             return jsonify({"status": "ok", "endpoint": "/ask", "methods": ["POST"]}), 200
+        print(f"[AERO API] {request.method} {request.path} content_type={request.content_type}", flush=True)
         try:
             data = request.get_json(silent=True, force=True)
             if not isinstance(data, dict):
@@ -4119,7 +3385,6 @@ if REMOTE_ACCESS_AVAILABLE:
             query = str(data.get("query", "") or "").strip()
             client_mode = str(data.get("client_mode", "auto") or "auto").strip().lower()
             high_thinking = bool(data.get("high_thinking", HIGH_THINKING_DEFAULT))
-            source_image = str(data.get("source_image", "") or "").strip()
             if client_mode not in {"phone", "desktop", "auto"}:
                 client_mode = "auto"
             if not query:
@@ -4135,20 +3400,6 @@ if REMOTE_ACCESS_AVAILABLE:
                 return jsonify({"status": "blocked", "reply": threat_msg})
 
             low_c = cleaned.lower()
-
-            # চ্যাট থেকে সরাসরি ইমেজ জেনারেট / এডিট কমান্ড
-            if any(k in low_c for k in ["generate image", "create image", "make image", "draw ", "ছবি বানাও", "ছবি তৈরি", "edit image", "edit pic", "ছবি এডিট"]):
-                ok, msg, info = generate_or_edit_image_cloud(cleaned, source_filename=source_image)
-                if ok and info:
-                    return jsonify({"status": "success", "reply": msg, "image_url": info["url"]})
-                return jsonify({"status": "error", "reply": msg})
-
-            # চ্যাট থেকে সরাসরি ভিডিও জেনারেট কমান্ড
-            if any(k in low_c for k in ["generate video", "create video", "make video", "ভিডিও বানাও", "ভিডিও তৈরি"]):
-                ok, msg, info = generate_video_cloud(cleaned, ref_image_filename=source_image)
-                if ok and info:
-                    return jsonify({"status": "success", "reply": msg, "video_url": info["url"]})
-                return jsonify({"status": "error", "reply": msg})
 
             map_url = None
             if any(k in low_c for k in ["3d map", "map", "ম্যাপ", "location", "লোকেশন", "cctv", "camera"]):
@@ -4200,7 +3451,9 @@ if REMOTE_ACCESS_AVAILABLE:
                 payload["map_url"] = map_url
             return jsonify(payload)
         except Exception as e:
-            return jsonify({"status": "error", "message": str(e)}), 500
+            import traceback
+            traceback.print_exc()
+            return jsonify({"status": "error", "message": f"/ask failed: {type(e).__name__}: {e}"}), 500
 
 
 def aero_pc_agent_loop():
@@ -4276,11 +3529,16 @@ if __name__ == "__main__":
 
     if REMOTE_ACCESS_AVAILABLE:
         port = int(os.environ.get("PORT", "5000"))
-        threading.Thread(
-            target=lambda: app.run(host=os.environ.get("AERO_BIND_HOST", "0.0.0.0" if os.environ.get("RENDER") else "127.0.0.1"), port=port, debug=False, use_reloader=False, threaded=True),
-            daemon=True
-        ).start()
-        print(f"AeRo Web Server running at http://0.0.0.0:{port}")
+        bind_host = "0.0.0.0" if os.environ.get("RENDER") else os.environ.get("AERO_BIND_HOST", "127.0.0.1")
+        print(f"AeRo Web Server starting at http://{bind_host}:{port}", flush=True)
+        if os.environ.get("RENDER"):
+            # Render health checks and requests must share the main web process.
+            app.run(host=bind_host, port=port, debug=False, use_reloader=False, threaded=True)
+        else:
+            threading.Thread(
+                target=lambda: app.run(host=bind_host, port=port, debug=False, use_reloader=False, threaded=True),
+                daemon=True
+            ).start()
 
     if PYQT_AVAILABLE and not os.environ.get("RENDER"):
         qt_app = QApplication(sys.argv)
