@@ -51,7 +51,8 @@ except Exception:
     DESKTOP_LIBS_AVAILABLE = False
 
 try:
-    from flask import Flask, request, jsonify, render_template_string, send_from_directory
+    import base64
+    from flask import Flask, request, jsonify, render_template_string, send_from_directory, Response
     REMOTE_ACCESS_AVAILABLE = True
 except Exception:
     REMOTE_ACCESS_AVAILABLE = False
@@ -76,6 +77,8 @@ except Exception:
 DEFAULT_GEMINI_API_KEY = ""
 GEMINI_API_KEY = os.environ.get("GEMINI_API_KEY", "").strip() or DEFAULT_GEMINI_API_KEY
 GEMINI_MODEL_NAME = "gemini-2.5-flash"
+GEMINI_IMAGE_MODEL = os.environ.get("GEMINI_IMAGE_MODEL", "gemini-2.5-flash-image").strip()
+VEO_VIDEO_MODEL = os.environ.get("VEO_VIDEO_MODEL", "veo-2.0-generate-001").strip()
 
 HIGH_THINKING_DEFAULT = True
 VOICE_PASSPHRASE = os.environ.get("AERO_VOICE_PASSPHRASE", "omar aero").strip().lower()
@@ -105,7 +108,7 @@ UNIVERSAL_LANGUAGE_SYSTEM_PROMPT = (
     "Decode Banglish words accurately (for example: 'poralekha/poralekhi' = studies/academics, 'scicen/science project' = science project, "
     "'bahini' = armed forces/military/navy/air force, 'sarkular/circular' = recruitment notice/circular, 'nobaninir/noubahini' = Bangladesh Navy). "
     "Reply clearly, directly, and accurately in natural Bengali (or matching the user's language when they write in English). "
-    "If a question asks about live/current circulars, real-time news, or unverified facts, do not fabricate or guess—state clearly that live verification is not available."
+    "Never invent or guess facts, URLs, live circulars, or private user data—state clearly when something cannot be verified."
 )
 
 HIGH_THINKING_ADDON = (
@@ -116,7 +119,9 @@ HIGH_THINKING_ADDON = (
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 UPLOAD_FOLDER = os.path.join(BASE_DIR, "aero_uploads")
+GENERATED_FOLDER = os.path.join(BASE_DIR, "aero_generated")
 os.makedirs(UPLOAD_FOLDER, exist_ok=True)
+os.makedirs(GENERATED_FOLDER, exist_ok=True)
 
 OTP_LOCK = threading.Lock()
 OTP_TTL_SECONDS = 180
@@ -182,7 +187,7 @@ def _is_laptop_control_unlocked():
 
 LAST_KNOWN_VILLAGE = {"name": None}
 CONNECTED_DEVICES = {}
-LATEST_DEVICE_COORDS = {"lat": 25.4126, "lon": 89.2695, "label": "Rangpur / Pirganj"}
+LATEST_DEVICE_COORDS = {"lat": 25.9255, "lon": 88.7495, "label": "Khansama Upazila"}
 
 MALICIOUS_DOMAINS = [
     "free-gift", "win-prize", "hack", "phishing", "malware", "virus",
@@ -373,11 +378,11 @@ def run_osint_lookup(target):
         operator = "Teletalk Bangladesh"
 
     result_text = (
-        f"[AeRo TELECOM OSINT REPORT]:\n"
+        f"[AeRo TELECOM PREFIX INFO]:\n"
         f"• Target Number: {phone_no}\n"
         f"• Country: {country}\n"
-        f"• Telecom Operator: {operator}\n"
-        f"• Live GPS Status: Use '3D LIVE GPS & VILLAGE MAP' for exact satellite telemetry."
+        f"• Original Prefix Operator: {operator} (Note: MNP থাকলে অপারেটর ভিন্ন হতে পারে)\n"
+        f"• Live GPS Status: শুধুমাত্র পেয়ার করা ডিভাইসের অনুমোদিত GPS টেলিমেট্রি 3D Map-এ দেখা যায়।"
     )
     return result_text
 
@@ -415,9 +420,8 @@ def inspect_media_social_presence(filename, context_hint=""):
         try:
             client = google_genai.Client(api_key=api_key)
             prompt_txt = (
-                "Analyze this image objectively in Bengali/English concisely: describe visible objects, "
-                "text/handles/logos if any, and note that visual inspection alone cannot prove private or "
-                "unlinked social media accounts without public profile details."
+                "Analyze this image accurately in Bengali/English: describe visible subjects, text, signs, "
+                "handles, or logos if any. Do NOT guess private identity or fabricate social media links."
             )
             if context_hint:
                 prompt_txt += f" User note: {context_hint}"
@@ -432,37 +436,168 @@ def inspect_media_social_presence(filename, context_hint=""):
         except Exception as e:
             gemini_summary = f"ভিজ্যুয়াল বিশ্লেষণ করা যায়নি ({e})।"
 
-    handle_candidates = re.findall(r"@([a-zA-Z0-9._-]{2,32})", f"{safe_rel} {context_hint}")
-    query_seed = handle_candidates[0] if handle_candidates else os.path.splitext(safe_rel)[0]
-    encoded_q = urllib.parse.quote_plus(query_seed)
-    platforms = [
-        ("Google", f"https://www.google.com/search?q={encoded_q}"),
-        ("Facebook", f"https://www.facebook.com/search/top/?q={encoded_q}"),
-        ("Instagram", f"https://www.google.com/search?q=site:instagram.com+{encoded_q}"),
-        ("TikTok", f"https://www.google.com/search?q=site:tiktok.com+{encoded_q}"),
-        ("LinkedIn", f"https://www.google.com/search?q=site:linkedin.com+{encoded_q}"),
-    ]
-
     lines = [
-        "[AeRo MEDIA & SOCIAL PRESENCE CHECK]:",
+        "[AeRo ACCURATE MEDIA ANALYSIS]:",
         f"• File: {safe_rel} ({file_size} bytes, SHA-256 prefix: {sha256_short})",
     ]
     if gemini_summary:
         lines.append(f"• Visual Analysis: {gemini_summary}")
-    lines.append("• Public Reference Search Links:")
-    for pname, purl in platforms:
-        lines.append(f"  - {pname}: {purl}")
-    lines.append(
-        "• Account Verification Note: কোনো ছবি দেখে স্বয়ংক্রিয়ভাবে কারও গোপন বা লগইন-সুরক্ষিত সোশ্যাল মিডিয়া "
-        "অ্যাকাউন্ট আছে কি না তা নিশ্চিতভাবে যাচাই করা যায় না; পাবলিক নাম/ইউজারনেম দিলে পাবলিক রেফারেন্স যাচাই করা সহজ হয়।"
-    )
+
+    # র‍্যান্ডম UUID ফাইলের নাম দিয়ে ভুয়া Google/LinkedIn সার্চ লিংক তৈরি করা বন্ধ করা হয়েছে;
+    # শুধুমাত্র ইউজার স্পষ্ট পাবলিক @username বা নাম দিলে তবেই সার্চ লিংক দেখানো হবে।
+    clean_hint = re.sub(r"[^a-zA-Z0-9._@\s-]", "", str(context_hint or "")).strip()
+    if clean_hint:
+        encoded_q = urllib.parse.quote_plus(clean_hint.lstrip("@"))
+        lines.append(f"• Public Name/Handle Search ({clean_hint}):")
+        lines.append(f"  - Google: https://www.google.com/search?q={encoded_q}")
+        lines.append(f"  - Facebook: https://www.facebook.com/search/top/?q={encoded_q}")
+        lines.append(f"  - Instagram: https://www.google.com/search?q=site:instagram.com+{encoded_q}")
+    else:
+        lines.append(
+            "• Verification Note: ছবির ফাইলের নাম থেকে কোনো সোশ্যাল মিডিয়া অ্যাকাউন্ট খোঁজা সঠিক নয় "
+            "(এতে ভুয়া বা খালি সার্চ রেজাল্ট আসে)। কোনো পাবলিক প্রোফাইল যাচাই করতে চাইলে @username বা পূর্ণ নাম লিখে সার্চ করো।"
+        )
     return "\n".join(lines)
+
+
+def _find_uploaded_or_generated_path(filename):
+    safe_name = os.path.basename(str(filename or "").strip())
+    if not safe_name:
+        return None
+    for folder in (UPLOAD_FOLDER, GENERATED_FOLDER):
+        candidate = os.path.join(folder, safe_name)
+        if os.path.exists(candidate):
+            return candidate
+    return None
+
+
+def generate_or_edit_image_cloud(prompt, source_filename=""):
+    """Gemini Native Image Generation & Editing (Nano Banana / gemini-2.5-flash-image)."""
+    api_key = os.environ.get("GEMINI_API_KEY", "").strip() or GEMINI_API_KEY
+    if not api_key:
+        return False, "GEMINI_API_KEY সেট করা নেই। Render/Environment-এ API Key দিলে ছবি তৈরি ও এডিট কাজ করবে।", None
+    if not GEMINI_SDK_AVAILABLE or google_genai is None or genai_types is None:
+        return False, "google-genai SDK ইনস্টল করা নেই (`pip install google-genai`)।", None
+
+    clean_prompt = str(prompt or "").strip()
+    if not clean_prompt:
+        return False, "ছবি তৈরি বা এডিট করার জন্য বর্ণনা (prompt) লিখো।", None
+
+    try:
+        client = google_genai.Client(api_key=api_key)
+        contents = []
+        src_path = _find_uploaded_or_generated_path(source_filename)
+        mode_label = "Generated"
+        if src_path:
+            with open(src_path, "rb") as f:
+                img_bytes = f.read()
+            mime_type = _guess_mime_type(src_path)
+            contents.append(genai_types.Part.from_bytes(data=img_bytes[:8 * 1024 * 1024], mime_type=mime_type))
+            mode_label = "Edited"
+        contents.append(clean_prompt)
+
+        response = client.models.generate_content(
+            model=GEMINI_IMAGE_MODEL,
+            contents=contents,
+            config=genai_types.GenerateContentConfig(
+                response_modalities=["TEXT", "IMAGE"]
+            ),
+        )
+
+        saved_url = None
+        saved_fname = None
+        reply_notes = []
+
+        candidates = getattr(response, "candidates", None) or []
+        for cand in candidates:
+            parts = getattr(getattr(cand, "content", None), "parts", None) or []
+            for part in parts:
+                if getattr(part, "text", None):
+                    reply_notes.append(part.text.strip())
+                inline_data = getattr(part, "inline_data", None)
+                if inline_data and getattr(inline_data, "data", None):
+                    out_mime = getattr(inline_data, "mime_type", "image/png") or "image/png"
+                    ext = ".jpg" if "jpeg" in out_mime else (".webp" if "webp" in out_mime else ".png")
+                    saved_fname = f"aero_img_{uuid.uuid4().hex[:10]}{ext}"
+                    out_path = os.path.join(GENERATED_FOLDER, saved_fname)
+                    with open(out_path, "wb") as out_f:
+                        out_f.write(inline_data.data)
+                    saved_url = f"/aero_generated/{saved_fname}"
+                    break
+            if saved_url:
+                break
+
+        if not saved_url:
+            note_txt = " ".join(reply_notes).strip()
+            return False, note_txt or "মডেল কোনো ছবি রিটার্ন করেনি। প্রম্পট পরিবর্তন করে আবার চেষ্টা করো।", None
+
+        summary = f"Image {mode_label} successfully."
+        if reply_notes:
+            summary += " " + " ".join(reply_notes)
+        return True, summary, {"filename": saved_fname, "url": saved_url}
+    except Exception as e:
+        return False, f"Gemini Image Studio Error: {e}", None
+
+
+def generate_video_cloud(prompt, ref_image_filename=""):
+    """Google Veo Video Generation via google-genai SDK."""
+    api_key = os.environ.get("GEMINI_API_KEY", "").strip() or GEMINI_API_KEY
+    if not api_key:
+        return False, "GEMINI_API_KEY সেট করা নেই। API Key সেট করলে Cloud Video Generation চালু হবে।", None
+    if not GEMINI_SDK_AVAILABLE or google_genai is None or genai_types is None:
+        return False, "google-genai SDK ইনস্টল করা নেই (`pip install google-genai`)।", None
+
+    clean_prompt = str(prompt or "").strip()
+    if not clean_prompt:
+        return False, "ভিডিও তৈরি করার জন্য প্রম্পট লিখো।", None
+
+    try:
+        client = google_genai.Client(api_key=api_key)
+        kwargs = {"model": VEO_VIDEO_MODEL, "prompt": clean_prompt}
+
+        src_path = _find_uploaded_or_generated_path(ref_image_filename)
+        if src_path:
+            with open(src_path, "rb") as f:
+                img_bytes = f.read()
+            kwargs["image"] = genai_types.Image(
+                image_bytes=img_bytes[:8 * 1024 * 1024],
+                mime_type=_guess_mime_type(src_path),
+            )
+
+        operation = client.models.generate_videos(**kwargs)
+        deadline = time.time() + 150
+        while not getattr(operation, "done", False) and time.time() < deadline:
+            time.sleep(5)
+            operation = client.operations.get(operation)
+
+        if not getattr(operation, "done", False):
+            return False, "ভিডিও জেনারেশন এখনো প্রসেসিংয়ে আছে (সময় বেশি লাগছে)। কিছুক্ষণ পর আবার চেষ্টা করো।", None
+
+        resp = getattr(operation, "response", None)
+        gen_videos = getattr(resp, "generated_videos", None) or []
+        if not gen_videos:
+            return False, "Veo API থেকে কোনো ভিডিও পাওয়া যায়নি (তোমার API প্ল্যানে Veo অ্যাক্সেস আছে কি না চেক করো)।", None
+
+        vid_obj = gen_videos[0].video
+        saved_fname = f"aero_vid_{uuid.uuid4().hex[:10]}.mp4"
+        out_path = os.path.join(GENERATED_FOLDER, saved_fname)
+
+        if getattr(vid_obj, "video_bytes", None):
+            with open(out_path, "wb") as f:
+                f.write(vid_obj.video_bytes)
+        else:
+            client.files.download(file=vid_obj)
+            vid_obj.save(out_path)
+
+        return True, "AI ভিডিও সফলভাবে তৈরি হয়েছে!", {"filename": saved_fname, "url": f"/aero_generated/{saved_fname}"}
+    except Exception as e:
+        return False, f"Cloud Video Generation Error: {e}", None
 
 
 def get_prayer_times():
     return (
-        "আজকের নামাজের সময়সূচি (রংপুর অঞ্চল):\n"
-        "• ফজর: ৪:৪৮ AM | যোহর: ১২:৫৯ PM | আসর: ৪:৩৬ PM | মাগরিব: ৭:৩৬ PM | ইশা: ৯:০০ PM"
+        "ওমর, লাইভ নামাজের সময়সূচি জানতে তোমার জেলার নাম বলো অথবা ইসলামিক ফাউন্ডেশনের সময়সূচি দেখে নাও "
+        "(আমি আন্দাজে ভুল সময় দিই না)।"
     )
 
 
@@ -549,7 +684,7 @@ def _ask_gemini_fast(prompt, system_prompt, high_thinking=HIGH_THINKING_DEFAULT)
 def _ask_ollama(prompt, system_prompt="", high_thinking=HIGH_THINKING_DEFAULT):
     host = (os.environ.get("OLLAMA_HOST", "http://127.0.0.1:11434") or "http://127.0.0.1:11434").strip()
     if os.environ.get("RENDER") and host in {"http://127.0.0.1:11434", "http://localhost:11434"}:
-        return None, "Render-এ লোকাল Ollama নেই (রিমোট OLLAMA_HOST বা PC Agent ব্যবহার করো)।"
+        return None, "Render-এ লোকাল Ollama নেই (Cloud Gemini বা রিমোট OLLAMA_HOST ব্যবহার করো)।"
     model = _resolve_ollama_model(host)
     base_persona = system_prompt or UNIVERSAL_LANGUAGE_SYSTEM_PROMPT
     persona = base_persona + (HIGH_THINKING_ADDON if high_thinking else "")
@@ -563,7 +698,7 @@ def _ask_ollama(prompt, system_prompt="", high_thinking=HIGH_THINKING_DEFAULT):
                 "model": model,
                 "stream": False,
                 "keep_alive": "15m",
-                "options": {"temperature": 0.25 if high_thinking else 0.3, "num_predict": num_predict},
+                "options": {"temperature": 0.2 if high_thinking else 0.25, "num_predict": num_predict},
                 "messages": [
                     {"role": "system", "content": persona},
                     {"role": "user", "content": prompt},
@@ -585,7 +720,7 @@ def _ask_ollama(prompt, system_prompt="", high_thinking=HIGH_THINKING_DEFAULT):
             response = client.chat(
                 model=model,
                 keep_alive="15m",
-                options={"temperature": 0.25 if high_thinking else 0.3, "num_predict": num_predict},
+                options={"temperature": 0.2 if high_thinking else 0.25, "num_predict": num_predict},
                 messages=[
                     {"role": "system", "content": persona},
                     {"role": "user", "content": prompt},
@@ -603,14 +738,14 @@ def _ask_ollama(prompt, system_prompt="", high_thinking=HIGH_THINKING_DEFAULT):
 
 def _build_cloud_study_notes(topic, prompt, high_thinking=HIGH_THINKING_DEFAULT):
     notes, _ = _ask_gemini_fast(
-        f"Write clear, structured study notes on: '{topic}'. Request: {prompt}",
+        f"Write clear, accurate, verified study notes on: '{topic}'. Request: {prompt}",
         f"{UNIVERSAL_LANGUAGE_SYSTEM_PROMPT} Give concise bullet points and key takeaways.",
         high_thinking=high_thinking,
     )
     if notes:
         return notes
     local_notes, _ = _ask_ollama(
-        f"Write clear, structured study notes on: '{topic}'.",
+        f"Write clear, accurate study notes on: '{topic}'.",
         f"{UNIVERSAL_LANGUAGE_SYSTEM_PROMPT} Give concise bullet points and key takeaways.",
         high_thinking=high_thinking,
     )
@@ -667,10 +802,10 @@ def ask_ai_brain(prompt, system_prompt="", client_mode="auto", high_thinking=HIG
             if client_mode == "phone" or os.environ.get("RENDER"):
                 return _build_cloud_study_notes(topic, prompt, high_thinking=high_thinking)
 
-            study_prompt = f"Write concise study notes on: '{topic}'."
-            local_n, _ = _ask_ollama(study_prompt, f"{UNIVERSAL_LANGUAGE_SYSTEM_PROMPT} Write concise, structured study notes.", high_thinking=high_thinking)
+            study_prompt = f"Write concise, accurate study notes on: '{topic}'."
             gem_n, _ = _ask_gemini_fast(study_prompt, f"{UNIVERSAL_LANGUAGE_SYSTEM_PROMPT} Write concise, structured study notes.", high_thinking=high_thinking)
-            notes = local_n or gem_n or f"Study notes on {topic}."
+            local_n, _ = _ask_ollama(study_prompt, f"{UNIVERSAL_LANGUAGE_SYSTEM_PROMPT} Write concise, structured study notes.", high_thinking=high_thinking)
+            notes = gem_n or local_n or f"Study notes on {topic}."
             ok, path_or_err = generate_study_pdf(topic, notes)
             if ok:
                 return f"ওমর, '{topic}' স্টাডি PDF সেভ হয়েছে: {path_or_err}"
@@ -678,22 +813,12 @@ def ask_ai_brain(prompt, system_prompt="", client_mode="auto", high_thinking=HIG
 
         sys_instruction = system_prompt or UNIVERSAL_LANGUAGE_SYSTEM_PROMPT
 
-        # PC/Device কন্ট্রোল সংক্রান্ত অনুরোধে Ollama দিয়ে প্রসেস করার চেষ্টা
         if _is_device_or_pc_control_query(prompt):
             ollama_reply, _ = _ask_ollama(prompt, sys_instruction, high_thinking=high_thinking)
             if ollama_reply:
                 return ollama_reply
 
-        # সাধারণ প্রশ্নোত্তর ও জানার বিষয়ে Gemini + Cloud অগ্রাধিকার পাবে
-        if client_mode == "phone" or os.environ.get("RENDER"):
-            gem_reply, gem_err = _ask_gemini_fast(prompt, sys_instruction, high_thinking=high_thinking)
-            if gem_reply:
-                return gem_reply
-            local_reply, local_err = _ask_ollama(prompt, sys_instruction, high_thinking=high_thinking)
-            if local_reply:
-                return local_reply
-            return f"Cloud ও Ollama উভয়টিতেই সমস্যা হয়েছে—Cloud: {gem_err or 'No reply'} | Ollama: {local_err or 'No reply'}"
-
+        # Cloud Gemini প্রথম অগ্রাধিকার পাবে যাতে ভুল তথ্য না আসে
         gem_reply, gem_err = _ask_gemini_fast(prompt, sys_instruction, high_thinking=high_thinking)
         if gem_reply:
             return gem_reply
@@ -1094,7 +1219,10 @@ class HologramHUD(QMainWindow):
 HTML_INTERFACE = """<!DOCTYPE html>
 <html>
 <head>
-    <title>AeRo</title>
+  <link rel="icon" type="image/jpeg" href="/favicon.jpg?v=2">
+    <link rel="shortcut icon" type="image/jpeg" href="/favicon.jpg?v=2">
+    <link rel="apple-touch-icon" href="/favicon.jpg?v=2">
+    <title>AeRo AI Cloud Studio</title>
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <style>
         * { box-sizing: border-box; }
@@ -1115,7 +1243,6 @@ HTML_INTERFACE = """<!DOCTYPE html>
             height: 100vh;
             overflow: hidden;
         }
-        /* Left Gemini Navigation Rail */
         .left-rail {
             width: 268px;
             height: 100vh;
@@ -1129,491 +1256,192 @@ HTML_INTERFACE = """<!DOCTYPE html>
             overflow-y: auto;
             transition: width 0.2s ease;
         }
-        .left-rail.collapsed {
-            width: 64px;
-            padding: 12px 8px;
-        }
-        .left-rail.collapsed .hide-when-collapsed {
-            display: none !important;
-        }
-        .rail-top {
-            display: flex;
-            align-items: center;
-            justify-content: space-between;
-            gap: 6px;
-        }
-        .brand-pill {
-            display: flex;
-            align-items: center;
-            gap: 9px;
-            min-width: 0;
-        }
+        .left-rail.collapsed { width: 64px; padding: 12px 8px; }
+        .left-rail.collapsed .hide-when-collapsed { display: none !important; }
+        .rail-top { display: flex; align-items: center; justify-content: space-between; gap: 6px; }
+        .brand-pill { display: flex; align-items: center; gap: 9px; min-width: 0; }
         .brand-mark {
-            width: 34px;
-            height: 34px;
-            border-radius: 50%;
-            background: linear-gradient(135deg, #4c8df6, #9b72cb, #d96570);
-            color: #fff;
-            font-weight: 800;
-            font-size: 16px;
-            display: flex;
-            align-items: center;
-            justify-content: center;
-            flex-shrink: 0;
+            width: 36px; height: 36px; border-radius: 50%;
+            background: #0b0e14 url("/favicon.jpg?v=3") center/cover no-repeat;
+            border: 1.5px solid #4c8df6;
+            color: transparent; font-size: 0;
+            display: flex; align-items: center; justify-content: center; flex-shrink: 0;
+            overflow: hidden;
+        }
+        .brand-mark img {
+            width: 100%; height: 100%; object-fit: cover; border-radius: 50%; display: block;
         }
         .brand-title { font-size: 16px; font-weight: 700; color: #f0f4f9; }
-        .brand-sub { font-size: 10px; color: #9aa0a6; letter-spacing: 0.7px; }
         .icon-toggle-btn {
-            background: #282a2c;
-            border: 1px solid #3c4043;
-            color: #e3e3e3;
-            border-radius: 10px;
-            width: 32px;
-            height: 32px;
-            cursor: pointer;
-            font-size: 14px;
-            flex-shrink: 0;
+            background: #282a2c; border: 1px solid #3c4043; color: #e3e3e3;
+            border-radius: 10px; width: 32px; height: 32px; cursor: pointer; font-size: 14px; flex-shrink: 0;
         }
         .icon-toggle-btn:hover { background: #333537; }
-        .nav-menu {
-            display: flex;
-            flex-direction: column;
-            gap: 4px;
-            margin-top: 4px;
-        }
+        .nav-menu { display: flex; flex-direction: column; gap: 4px; margin-top: 4px; }
         .nav-item {
-            display: flex;
-            align-items: center;
-            gap: 10px;
-            width: 100%;
-            background: transparent;
-            border: 1px solid transparent;
-            color: #e3e3e3;
-            border-radius: 20px;
-            padding: 9px 12px;
-            font-size: 13px;
-            font-weight: 600;
-            cursor: pointer;
-            text-align: left;
-            transition: background 0.15s ease;
+            display: flex; align-items: center; gap: 10px; width: 100%;
+            background: transparent; border: 1px solid transparent; color: #e3e3e3;
+            border-radius: 20px; padding: 9px 12px; font-size: 13px; font-weight: 600;
+            cursor: pointer; text-align: left; transition: background 0.15s ease;
         }
         .nav-item:hover { background: #282a2c; }
-        .nav-item.active {
-            background: #2b3446;
-            color: #d3e3fd;
-            border-color: #3f5375;
-        }
-        .nav-icon {
-            font-size: 16px;
-            width: 22px;
-            text-align: center;
-            flex-shrink: 0;
-        }
-        .section-label {
-            font-size: 11px;
-            font-weight: 700;
-            color: #9aa0a6;
-            letter-spacing: 0.6px;
-            margin-top: 8px;
-            padding: 0 8px;
-        }
-        .history-list {
-            display: flex;
-            flex-direction: column;
-            gap: 4px;
-            flex: 1;
-            min-height: 90px;
-            overflow-y: auto;
-        }
+        .nav-item.active { background: #2b3446; color: #d3e3fd; border-color: #3f5375; }
+        .nav-icon { font-size: 16px; width: 22px; text-align: center; flex-shrink: 0; }
+        .section-label { font-size: 11px; font-weight: 700; color: #9aa0a6; letter-spacing: 0.6px; margin-top: 8px; padding: 0 8px; }
+        .history-list { display: flex; flex-direction: column; gap: 4px; flex: 1; min-height: 90px; overflow-y: auto; }
         .history-item {
-            background: transparent;
-            padding: 7px 10px;
-            border-radius: 16px;
-            font-size: 12.5px;
-            color: #e3e3e3;
-            display: flex;
-            justify-content: space-between;
-            align-items: center;
+            background: transparent; padding: 7px 10px; border-radius: 16px; font-size: 12.5px; color: #e3e3e3;
+            display: flex; justify-content: space-between; align-items: center;
         }
         .history-item:hover { background: #282a2c; }
-        .history-item.active-session {
-            background: #2b3446;
-            color: #d3e3fd;
-            font-weight: 600;
-        }
-        .history-text {
-            flex: 1;
-            white-space: nowrap;
-            overflow: hidden;
-            text-overflow: ellipsis;
-            cursor: pointer;
-        }
-        .delete-btn {
-            background: transparent;
-            border: none;
-            color: #9aa0a6;
-            cursor: pointer;
-            font-size: 12px;
-            padding: 0 4px;
-        }
+        .history-item.active-session { background: #2b3446; color: #d3e3fd; font-weight: 600; }
+        .history-text { flex: 1; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; cursor: pointer; }
+        .delete-btn { background: transparent; border: none; color: #9aa0a6; cursor: pointer; font-size: 12px; padding: 0 4px; }
         .delete-btn:hover { color: #f28b82; }
 
-        /* Workspace Main Area */
         .workspace-area {
-            flex: 1;
-            height: 100vh;
-            display: flex;
-            flex-direction: row;
-            min-width: 0;
-            overflow: hidden;
-            background: #131314;
+            flex: 1; height: 100vh; display: flex; flex-direction: row;
+            min-width: 0; overflow: hidden; background: #131314;
         }
 
-        /* Large 3D Map Panel (shown when 3D Map feature is clicked) */
+        /* Real 3D Map Panel */
         .map-primary-panel {
-            display: none;
-            flex: 1;
-            height: 100vh;
-            flex-direction: column;
-            background: #0b0e14;
-            border-right: 1px solid #2d2f31;
-            min-width: 0;
-            overflow: hidden;
+            display: none; flex: 1; height: 100vh; flex-direction: column;
+            background: #0b0e14; border-right: 1px solid #2d2f31; min-width: 0; overflow: hidden;
         }
-        .workspace-area.map-mode .map-primary-panel {
-            display: flex;
-            flex: 1.65;
-        }
+        .workspace-area.map-mode .map-primary-panel { display: flex; flex: 1.65; }
         .map-toolbar {
-            display: flex;
-            align-items: center;
-            justify-content: space-between;
-            flex-wrap: wrap;
-            gap: 8px;
-            padding: 8px 14px;
-            background: #1e1f20;
-            border-bottom: 1px solid #2d2f31;
-            flex-shrink: 0;
+            display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap;
+            gap: 8px; padding: 8px 14px; background: #1e1f20; border-bottom: 1px solid #2d2f31; flex-shrink: 0;
         }
-        .map-search-group {
-            display: flex;
-            align-items: center;
-            gap: 6px;
-            flex: 1;
-            min-width: 220px;
-            max-width: 480px;
-        }
+        .map-search-group { display: flex; align-items: center; gap: 6px; flex: 1; min-width: 220px; max-width: 480px; }
         .map-search-group input {
-            flex: 1;
-            min-width: 0;
-            background: #131314;
-            border: 1px solid #3c4043;
-            border-radius: 18px;
-            color: #f0f4f9;
-            padding: 6px 12px;
-            font-size: 13px;
-            outline: none;
+            flex: 1; min-width: 0; background: #131314; border: 1px solid #3c4043;
+            border-radius: 18px; color: #f0f4f9; padding: 6px 12px; font-size: 13px; outline: none;
         }
-        .map-frame-wrap {
-            flex: 1;
-            width: 100%;
-            height: 100%;
-            position: relative;
-            overflow: hidden;
-        }
-        .map-frame-wrap iframe {
-            width: 100%;
-            height: 100%;
-            border: none;
-            display: block;
-        }
+        .map-frame-wrap { flex: 1; width: 100%; height: 100%; position: relative; overflow: hidden; }
+        .map-frame-wrap iframe { width: 100%; height: 100%; border: none; display: block; }
 
-        /* Feature Drawer Panel (SMS / SIM OSINT / Media) */
+        /* Feature Studio Drawer */
         .feature-panel {
-            display: none;
-            width: 340px;
-            height: 100vh;
-            background: #1a1b1d;
-            border-right: 1px solid #2d2f31;
-            padding: 14px;
-            flex-direction: column;
-            gap: 12px;
-            overflow-y: auto;
-            flex-shrink: 0;
+            display: none; width: 390px; height: 100vh; background: #1a1b1d;
+            border-right: 1px solid #2d2f31; padding: 14px; flex-direction: column;
+            gap: 12px; overflow-y: auto; flex-shrink: 0;
         }
-        .feature-panel.open {
-            display: flex;
-        }
+        .feature-panel.open { display: flex; }
         .feature-card {
-            background: #131314;
-            border: 1px solid #2d2f31;
-            border-radius: 16px;
-            padding: 12px;
-            display: flex;
-            flex-direction: column;
-            gap: 9px;
+            background: #131314; border: 1px solid #2d2f31; border-radius: 16px;
+            padding: 12px; display: flex; flex-direction: column; gap: 9px;
         }
         .feature-header {
-            display: flex;
-            align-items: center;
-            justify-content: space-between;
-            font-size: 13px;
-            font-weight: 700;
-            color: #a8c7fa;
+            display: flex; align-items: center; justify-content: space-between;
+            font-size: 13px; font-weight: 700; color: #a8c7fa;
         }
-        .feature-card input, .feature-card textarea {
-            width: 100%;
-            background: #1e1f20;
-            border: 1px solid #3c4043;
-            border-radius: 10px;
-            color: #e3e3e3;
-            padding: 8px 10px;
-            font-size: 13px;
-            font-family: inherit;
-            outline: none;
+        .feature-card input, .feature-card textarea, .feature-card select {
+            width: 100%; background: #1e1f20; border: 1px solid #3c4043;
+            border-radius: 10px; color: #e3e3e3; padding: 8px 10px;
+            font-size: 13px; font-family: inherit; outline: none;
         }
-        .feature-card textarea { resize: none; height: 84px; }
+        .feature-card textarea { resize: none; height: 74px; }
+        .studio-row { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; }
+        .studio-label { font-size: 11.5px; color: #9aa0a6; font-weight: 600; }
 
-        /* Chat Stage (Full center by default, compact right sidebar when 3D Map is active) */
         .center-stage {
-            flex: 1;
-            height: 100vh;
-            display: flex;
-            flex-direction: column;
-            min-width: 0;
-            overflow: hidden;
-            background: #131314;
+            flex: 1; height: 100vh; display: flex; flex-direction: column;
+            min-width: 0; overflow: hidden; background: #131314;
         }
-        .workspace-area.map-mode .center-stage {
-            flex: 0 0 380px;
-            width: 380px;
-            max-width: 380px;
-        }
+        .workspace-area.map-mode .center-stage { flex: 0 0 380px; width: 380px; max-width: 380px; }
         .top-bar {
-            display: flex;
-            align-items: center;
-            justify-content: space-between;
-            flex-wrap: wrap;
-            gap: 8px;
-            padding: 9px 16px;
-            border-bottom: 1px solid #222426;
-            flex-shrink: 0;
+            display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap;
+            gap: 8px; padding: 9px 16px; border-bottom: 1px solid #222426; flex-shrink: 0;
         }
-        .status-pills {
-            display: flex;
-            flex-wrap: wrap;
-            gap: 6px;
-            align-items: center;
-        }
+        .status-pills { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
         .pill {
-            background: #1e1f20;
-            border: 1px solid #2d2f31;
-            color: #c4c7c5;
-            padding: 4px 10px;
-            border-radius: 16px;
-            font-size: 11px;
-            font-weight: 600;
+            background: #1e1f20; border: 1px solid #2d2f31; color: #c4c7c5;
+            padding: 4px 10px; border-radius: 16px; font-size: 11px; font-weight: 600;
         }
-        .thinking-pill {
-            cursor: pointer;
-            border-color: #4c8df6;
-            color: #a8c7fa;
-        }
-        .thinking-pill.active {
-            background: #1b2f4b;
-            color: #d3e3fd;
-            border-color: #7cacf8;
-        }
-        /* Internal-only scroll container so full page NEVER jumps upward */
+        .thinking-pill { cursor: pointer; border-color: #4c8df6; color: #a8c7fa; }
+        .thinking-pill.active { background: #1b2f4b; color: #d3e3fd; border-color: #7cacf8; }
+        .cloud-pill { border-color: #34a853; color: #81c995; }
+
         .chat-stream-wrap {
-            flex: 1;
-            min-height: 0;
-            width: 100%;
-            overflow-y: auto;
-            overflow-x: hidden;
-            padding: 16px;
-            display: flex;
-            flex-direction: column;
-            align-items: center;
-            scroll-behavior: smooth;
+            flex: 1; min-height: 0; width: 100%; overflow-y: auto; overflow-x: hidden;
+            padding: 16px; display: flex; flex-direction: column; align-items: center; scroll-behavior: smooth;
         }
-        #log {
-            width: 100%;
-            max-width: 800px;
-            display: flex;
-            flex-direction: column;
-            gap: 12px;
-        }
+        #log { width: 100%; max-width: 800px; display: flex; flex-direction: column; gap: 12px; }
         .log-msg {
-            padding: 11px 15px;
-            border-radius: 16px;
-            line-height: 1.52;
-            font-size: 14px;
-            word-break: break-word;
-            display: block;
+            padding: 11px 15px; border-radius: 16px; line-height: 1.52;
+            font-size: 14px; word-break: break-word; display: block;
         }
-        .user-msg {
-            background: #282a2c;
-            color: #f0f4f9;
-            align-self: flex-end;
-            max-width: 84%;
-        }
+        .user-msg { background: #282a2c; color: #f0f4f9; align-self: flex-end; max-width: 84%; }
         .ai-msg {
-            background: #1e1f20;
-            color: #e3e3e3;
-            border: 1px solid #2d2f31;
-            align-self: flex-start;
-            max-width: 92%;
-            white-space: pre-line;
+            background: #1e1f20; color: #e3e3e3; border: 1px solid #2d2f31;
+            align-self: flex-start; max-width: 92%; white-space: pre-line;
+        }
+        .msg-media {
+            margin-top: 8px; max-width: 100%; max-height: 300px; border-radius: 12px;
+            border: 1px solid #3c4043; display: block;
         }
         .msg-copy-btn {
-            margin-top: 8px;
-            background: #282a2c;
-            color: #a8c7fa;
-            border: 1px solid #3c4043;
-            border-radius: 10px;
-            padding: 3px 9px;
-            font-size: 11px;
-            font-weight: 600;
-            cursor: pointer;
-            display: inline-block;
+            margin-top: 8px; background: #282a2c; color: #a8c7fa; border: 1px solid #3c4043;
+            border-radius: 10px; padding: 3px 9px; font-size: 11px; font-weight: 600; cursor: pointer; display: inline-block;
         }
         .msg-copy-btn:hover { background: #333537; }
-        .ai-msg a, .user-msg a {
-            color: #8ab4f8;
-            text-decoration: underline;
-            word-break: break-all;
-        }
+        .ai-msg a, .user-msg a { color: #8ab4f8; text-decoration: underline; word-break: break-all; }
+
         .composer-wrap {
-            width: 100%;
-            flex-shrink: 0;
-            display: flex;
-            flex-direction: column;
-            align-items: center;
-            padding: 10px 14px 12px;
-            gap: 6px;
-            border-top: 1px solid #222426;
-            background: #131314;
+            width: 100%; flex-shrink: 0; display: flex; flex-direction: column; align-items: center;
+            padding: 10px 14px 12px; gap: 6px; border-top: 1px solid #222426; background: #131314;
         }
         .prompt-box {
-            width: 100%;
-            max-width: 800px;
-            background: #1e1f20;
-            border: 1px solid #3c4043;
-            border-radius: 26px;
-            padding: 7px 12px;
-            display: flex;
-            align-items: center;
-            gap: 6px;
+            width: 100%; max-width: 800px; background: #1e1f20; border: 1px solid #3c4043;
+            border-radius: 26px; padding: 7px 12px; display: flex; align-items: center; gap: 6px;
         }
         .prompt-box input {
-            flex: 1;
-            min-width: 0;
-            background: transparent;
-            border: none;
-            color: #f0f4f9;
-            font-size: 14.5px;
-            outline: none;
+            flex: 1; min-width: 0; background: transparent; border: none;
+            color: #f0f4f9; font-size: 14.5px; outline: none;
         }
         .btn-accent {
-            background: #a8c7fa;
-            color: #062e6f;
-            border: none;
-            border-radius: 18px;
-            padding: 7px 13px;
-            font-size: 12px;
-            font-weight: 700;
-            cursor: pointer;
-            white-space: nowrap;
+            background: #a8c7fa; color: #062e6f; border: none; border-radius: 18px;
+            padding: 7px 13px; font-size: 12px; font-weight: 700; cursor: pointer; white-space: nowrap;
         }
         .btn-accent:hover { background: #c2e7ff; }
         .btn-ghost {
-            background: #282a2c;
-            color: #e3e3e3;
-            border: 1px solid #3c4043;
-            border-radius: 18px;
-            padding: 6px 11px;
-            font-size: 12px;
-            font-weight: 600;
-            cursor: pointer;
-            white-space: nowrap;
+            background: #282a2c; color: #e3e3e3; border: 1px solid #3c4043;
+            border-radius: 18px; padding: 6px 11px; font-size: 12px; font-weight: 600; cursor: pointer; white-space: nowrap;
         }
         .btn-ghost:hover { background: #333537; }
         .btn-danger {
-            background: #5c1f24;
-            color: #f8b4b4;
-            border: 1px solid #8c2d35;
-            border-radius: 18px;
-            padding: 6px 11px;
-            font-size: 12px;
-            font-weight: 600;
-            cursor: pointer;
-            white-space: nowrap;
+            background: #5c1f24; color: #f8b4b4; border: 1px solid #8c2d35;
+            border-radius: 18px; padding: 6px 11px; font-size: 12px; font-weight: 600; cursor: pointer; white-space: nowrap;
         }
         #mic-btn.listening { background: #7f1d1d; border-color: #ef4444; color: #fecaca; }
         .media-preview {
-            min-height: 150px;
-            max-height: 200px;
-            background: #0b0c0d;
-            border: 1px dashed #3c4043;
-            border-radius: 12px;
-            display: flex;
-            align-items: center;
-            justify-content: center;
-            text-align: center;
-            color: #9aa0a6;
-            font-size: 12px;
-            overflow: hidden;
+            min-height: 165px; max-height: 240px; background: #0b0c0d;
+            border: 1px dashed #3c4043; border-radius: 12px;
+            display: flex; align-items: center; justify-content: center;
+            text-align: center; color: #9aa0a6; font-size: 12px; overflow: hidden;
         }
         .devices-box {
-            background: #0b0c0d;
-            border: 1px solid #2d2f31;
-            border-radius: 10px;
-            padding: 8px;
-            font-size: 11.5px;
-            max-height: 110px;
-            overflow-y: auto;
-            color: #c4c7c5;
+            background: #0b0c0d; border: 1px solid #2d2f31; border-radius: 10px;
+            padding: 8px; font-size: 11.5px; max-height: 110px; overflow-y: auto; color: #c4c7c5;
         }
         .device-row { padding: 4px 0; border-bottom: 1px dashed #222426; }
         .guard-backdrop {
-            position: fixed;
-            inset: 0;
-            background: rgba(0, 0, 0, 0.78);
-            display: none;
-            align-items: center;
-            justify-content: center;
-            padding: 14px;
-            z-index: 999;
+            position: fixed; inset: 0; background: rgba(0, 0, 0, 0.78);
+            display: none; align-items: center; justify-content: center; padding: 14px; z-index: 999;
         }
         .guard-backdrop.open { display: flex; }
         .guard-modal {
-            width: 100%;
-            max-width: 440px;
-            background: #1e1f20;
-            border: 1px solid #3c4043;
-            border-radius: 20px;
-            padding: 16px;
-            display: flex;
-            flex-direction: column;
-            gap: 10px;
+            width: 100%; max-width: 440px; background: #1e1f20; border: 1px solid #3c4043;
+            border-radius: 20px; padding: 16px; display: flex; flex-direction: column; gap: 10px;
         }
         .guard-modal video, .guard-modal img {
-            width: 100%;
-            max-height: 190px;
-            object-fit: cover;
-            border-radius: 12px;
-            background: #0b0c0d;
-            border: 1px solid #2d2f31;
+            width: 100%; max-height: 190px; object-fit: cover; border-radius: 12px; background: #0b0c0d; border: 1px solid #2d2f31;
         }
         .guard-modal input {
-            width: 100%;
-            background: #131314;
-            border: 1px solid #3c4043;
-            border-radius: 10px;
-            color: #f0f4f9;
-            padding: 8px 10px;
-            font-size: 13px;
+            width: 100%; background: #131314; border: 1px solid #3c4043; border-radius: 10px;
+            color: #f0f4f9; padding: 8px 10px; font-size: 13px;
         }
         .guard-actions { display: flex; flex-wrap: wrap; gap: 6px; }
         @media (max-width: 900px) {
@@ -1627,13 +1455,12 @@ HTML_INTERFACE = """<!DOCTYPE html>
 </head>
 <body>
     <div class="gemini-shell">
-        <!-- Left Gemini Sidebar -->
         <aside class="left-rail" id="leftRail">
             <div class="rail-top">
                 <div class="brand-pill">
-                    <div class="brand-mark">A</div>
+                    <div class="brand-mark"><img src="/favicon.jpg?v=3" alt="AeRo Logo" onerror="this.style.display='none'"></div>
                     <div class="hide-when-collapsed">
-                        <div class="brand-title">AeRo</div>
+                        <div class="brand-title">AeRo Cloud</div>
                     </div>
                 </div>
                 <button type="button" class="icon-toggle-btn" title="Toggle Sidebar" onclick="toggleSidebar()">☰</button>
@@ -1645,16 +1472,24 @@ HTML_INTERFACE = """<!DOCTYPE html>
                     <span class="hide-when-collapsed">New chat</span>
                 </button>
                 <button type="button" class="nav-item" id="nav-map" onclick="activateFeature('map')">
-                    <span class="nav-icon">🗺️</span>
+                    <span class="nav-icon">🌍</span>
                     <span class="hide-when-collapsed">3D Map</span>
+                </button>
+                <button type="button" class="nav-item" id="nav-image" onclick="activateFeature('image')">
+                    <span class="nav-icon">🎨</span>
+                    <span class="hide-when-collapsed">Pic Generate & Edit</span>
+                </button>
+                <button type="button" class="nav-item" id="nav-video" onclick="activateFeature('video')">
+                    <span class="nav-icon">🎬</span>
+                    <span class="hide-when-collapsed">Video Gen & Edit</span>
                 </button>
                 <button type="button" class="nav-item" id="nav-sms" onclick="activateFeature('sms')">
                     <span class="nav-icon">💬</span>
                     <span class="hide-when-collapsed">Phone SMS Send</span>
                 </button>
                 <button type="button" class="nav-item" id="nav-tools" onclick="activateFeature('tools')">
-                    <span class="nav-icon">🖼️</span>
-                    <span class="hide-when-collapsed">Media & SIM OSINT</span>
+                    <span class="nav-icon">🔍</span>
+                    <span class="hide-when-collapsed">Media & SIM Check</span>
                 </button>
                 <button type="button" class="nav-item" id="nav-otp" onclick="openLaptopGuard()">
                     <span class="nav-icon">🛡️</span>
@@ -1667,9 +1502,8 @@ HTML_INTERFACE = """<!DOCTYPE html>
             <button type="button" class="btn-danger hide-when-collapsed" onclick="clearAllSessions()">Clear history</button>
         </aside>
 
-        <!-- Dynamic Workspace -->
         <div class="workspace-area" id="workspaceArea">
-            <!-- Large 3D Google-style Map Stage (opens when 3D Map is clicked; chat moves compactly to right side) -->
+            <!-- Real 3D Map Panel -->
             <section class="map-primary-panel" id="mapPrimaryPanel">
                 <div class="map-toolbar">
                     <div class="map-search-group">
@@ -1682,13 +1516,82 @@ HTML_INTERFACE = """<!DOCTYPE html>
                     </div>
                 </div>
                 <div class="map-frame-wrap" id="mapFrameWrap">
-                    <iframe id="main3DMapIframe" src="/show_map?lat=25.9255&lon=88.7495&zoom=15&label=Khansama%20Upazila"></iframe>
+                    <iframe id="main3DMapIframe" src="/show_map?lat=25.9255&lon=88.7495&zoom=16&label=Khansama%20Upazila"></iframe>
                 </div>
             </section>
 
-            <!-- Optional Feature Drawer (Phone SMS or Media & SIM OSINT) -->
+            <!-- Studio & Feature Drawer -->
             <section class="feature-panel" id="featureDrawer">
-                <!-- Phone SMS Panel -->
+                <!-- 1. Gemini Image Generate & Edit Studio -->
+                <div class="feature-card" id="imageStudioCard" style="display:none;">
+                    <div class="feature-header">
+                        <span>🎨 Gemini Pic Generate & Edit</span>
+                        <button type="button" class="btn-ghost" style="padding:3px 8px;" onclick="closeFeatureDrawer()">✕</button>
+                    </div>
+                    <div class="studio-label">১) ছবি এডিট করতে চাইলে নিচ থেকে ছবি আপলোড করো (নতুন ছবির জন্য খালি রাখো):</div>
+                    <div class="studio-row">
+                        <input type="file" id="imageStudioFile" accept="image/*" style="display:none;" onchange="uploadImageForStudio(this)">
+                        <button type="button" class="btn-ghost" onclick="document.getElementById('imageStudioFile').click()">📁 Upload Pic to Edit</button>
+                        <button type="button" class="btn-ghost" onclick="clearStudioSourceImage()">Clear Ref</button>
+                    </div>
+                    <div id="imageStudioRefLabel" style="font-size:11.5px; color:#81c995;">Mode: New Pic Generate (Text-to-Image)</div>
+                    <textarea id="imageStudioPrompt" placeholder="যেমন: 'A futuristic 3D hologram laptop in Rangpur at night' অথবা আপলোড করা ছবিতে 'Change background to sunset beach'..."></textarea>
+                    <div class="studio-row">
+                        <button type="button" class="btn-accent" id="runImageStudioBtn" onclick="runGeminiImageStudio()">✨ Generate / Edit Pic</button>
+                        <a id="downloadStudioImgLink" href="#" download="aero_image.png" class="btn-ghost" style="display:none; text-decoration:none;">⬇️ Download</a>
+                    </div>
+                    <div class="media-preview" id="imageStudioPreview">Generated / Edited image will appear here</div>
+                </div>
+
+                <!-- 2. Video Generation & Video Editor Studio -->
+                <div class="feature-card" id="videoStudioCard" style="display:none;">
+                    <div class="feature-header">
+                        <span>🎬 Veo Video Gen & Browser Video Editor</span>
+                        <button type="button" class="btn-ghost" style="padding:3px 8px;" onclick="closeFeatureDrawer()">✕</button>
+                    </div>
+
+                    <div class="studio-label">A. AI Video Generation (Prompt / Reference Image):</div>
+                    <textarea id="videoGenPrompt" placeholder="ভিডিওর বর্ণনা লিখো (যেমন: 'Drone view of a green village river in Bangladesh at sunrise')..."></textarea>
+                    <div class="studio-row">
+                        <button type="button" class="btn-accent" id="runVideoGenBtn" onclick="runCloudVideoGenerate()">🎥 Generate AI Video</button>
+                    </div>
+
+                    <hr style="border:0; border-top:1px solid #2d2f31; width:100%; margin:4px 0;">
+
+                    <div class="studio-label">B. Video Editor (Trim, Speed, Filter, Text & Export):</div>
+                    <div class="studio-row">
+                        <input type="file" id="videoEditorFileInput" accept="video/*" style="display:none;" onchange="loadVideoIntoEditor(this)">
+                        <button type="button" class="btn-ghost" onclick="document.getElementById('videoEditorFileInput').click()">📂 Load Video to Edit</button>
+                    </div>
+                    <video id="videoEditorPlayer" controls playsinline style="width:100%; max-height:190px; border-radius:10px; background:#000; display:none;"></video>
+                    <div class="studio-row">
+                        <input type="number" id="vidTrimStart" min="0" step="0.5" value="0" placeholder="Start (s)" style="width:48%;">
+                        <input type="number" id="vidTrimEnd" min="0" step="0.5" value="0" placeholder="End (s, 0=full)" style="width:48%;">
+                    </div>
+                    <div class="studio-row">
+                        <select id="vidFilterSelect" style="width:48%;" onchange="previewVideoEditorStyle()">
+                            <option value="none">Filter: Normal</option>
+                            <option value="contrast(1.25) saturate(1.3)">Vivid HD</option>
+                            <option value="grayscale(1)">Black & White</option>
+                            <option value="sepia(0.75)">Cinematic Warm</option>
+                            <option value="brightness(1.18) contrast(1.1)">Bright</option>
+                        </select>
+                        <select id="vidSpeedSelect" style="width:48%;" onchange="previewVideoEditorStyle()">
+                            <option value="1">Speed: 1.0x</option>
+                            <option value="0.5">Slow-Mo: 0.5x</option>
+                            <option value="1.5">Fast: 1.5x</option>
+                            <option value="2">2.0x</option>
+                        </select>
+                    </div>
+                    <input type="text" id="vidOverlayText" placeholder="Video Title / Watermark text (optional)">
+                    <div class="studio-row">
+                        <button type="button" class="btn-accent" id="exportEditedVideoBtn" onclick="exportEditedVideo()">🎞️ Render & Export Video</button>
+                        <a id="downloadEditedVideoLink" href="#" download="aero_edited_video.webm" class="btn-ghost" style="display:none; text-decoration:none;">⬇️ Save Video</a>
+                    </div>
+                    <div id="videoStudioStatus" style="font-size:11.5px; color:#9aa0a6;">Ready for AI generation or local video editing.</div>
+                </div>
+
+                <!-- 3. Phone SMS Panel -->
                 <div class="feature-card" id="smsFeatureCard" style="display:none;">
                     <div class="feature-header">
                         <span>📱 Direct Phone SMS Send</span>
@@ -1700,28 +1603,29 @@ HTML_INTERFACE = """<!DOCTYPE html>
                     <div id="smsStatusText" style="font-size:11.5px; color:#9aa0a6;">Gateway: Ready</div>
                 </div>
 
-                <!-- Media & SIM OSINT Panel -->
+                <!-- 4. Media & SIM OSINT Panel -->
                 <div class="feature-card" id="toolsFeatureCard" style="display:none;">
                     <div class="feature-header">
-                        <span>🔍 Media & SIM OSINT</span>
+                        <span>🔍 Accurate Media & SIM Check</span>
                         <button type="button" class="btn-ghost" style="padding:3px 8px;" onclick="closeFeatureDrawer()">✕</button>
                     </div>
                     <div style="display:flex; gap:6px;">
-                        <input type="text" id="targetInput" placeholder="017xxxxxxxx or @handle">
+                        <input type="text" id="targetInput" placeholder="017xxxxxxxx or @username">
                         <button type="button" class="btn-accent" onclick="runOSINTScan()">Check SIM</button>
                     </div>
                     <div class="media-preview" id="media-output">Upload photo/video using 📎 Media button below</div>
-                    <button type="button" class="btn-ghost" id="socialCheckBtn" onclick="checkUploadedMediaSocial()" style="display:none;">🔍 Check Social Presence</button>
+                    <button type="button" class="btn-ghost" id="socialCheckBtn" onclick="checkUploadedMediaSocial()" style="display:none;">🔍 Analyze Uploaded Photo</button>
                     <div class="feature-header" style="margin-top:4px;"><span>📡 Connected GPS Devices</span></div>
                     <div class="devices-box" id="device-list">Waiting for exact GPS lock...</div>
                 </div>
             </section>
 
-            <!-- Chat Stage (Centered normally; shrinks to right sidebar when 3D Map is active) -->
+            <!-- Main Chat Stage -->
             <main class="center-stage">
                 <header class="top-bar">
-                    <span class="pill" id="mode-badge">GEMINI FOCUS</span>
+                    <span class="pill" id="mode-badge">DESKTOP</span>
                     <div class="status-pills">
+                        <span class="pill cloud-pill" id="cloud-sync-badge">☁️ CLOUD SYNC: ON</span>
                         <button type="button" class="pill thinking-pill active" id="thinking-toggle-btn" onclick="toggleHighThinking()">🧠 Thinking: HIGH</button>
                         <span class="pill" id="date-box">-- --- ----</span>
                         <span class="pill" id="time-box">--:--:--</span>
@@ -1807,8 +1711,10 @@ HTML_INTERFACE = """<!DOCTYPE html>
 
         function closeFeatureDrawer(resetNav = true) {
             document.getElementById("featureDrawer").classList.remove("open");
-            document.getElementById("smsFeatureCard").style.display = "none";
-            document.getElementById("toolsFeatureCard").style.display = "none";
+            ["imageStudioCard", "videoStudioCard", "smsFeatureCard", "toolsFeatureCard"].forEach(id => {
+                const el = document.getElementById(id);
+                if (el) el.style.display = "none";
+            });
             if (resetNav && !document.getElementById("workspaceArea").classList.contains("map-mode")) {
                 setActiveNav("nav-chat");
             }
@@ -1827,21 +1733,21 @@ HTML_INTERFACE = """<!DOCTYPE html>
                 locateExactGPS();
                 return;
             }
-            if (feature === "sms") {
-                close3DMapMode();
-                document.getElementById("featureDrawer").classList.add("open");
+            close3DMapMode();
+            closeFeatureDrawer(false);
+            document.getElementById("featureDrawer").classList.add("open");
+            if (feature === "image") {
+                document.getElementById("imageStudioCard").style.display = "flex";
+                setActiveNav("nav-image");
+            } else if (feature === "video") {
+                document.getElementById("videoStudioCard").style.display = "flex";
+                setActiveNav("nav-video");
+            } else if (feature === "sms") {
                 document.getElementById("smsFeatureCard").style.display = "flex";
-                document.getElementById("toolsFeatureCard").style.display = "none";
                 setActiveNav("nav-sms");
-                return;
-            }
-            if (feature === "tools") {
-                close3DMapMode();
-                document.getElementById("featureDrawer").classList.add("open");
+            } else if (feature === "tools") {
                 document.getElementById("toolsFeatureCard").style.display = "flex";
-                document.getElementById("smsFeatureCard").style.display = "none";
                 setActiveNav("nav-tools");
-                return;
             }
         }
 
@@ -1904,7 +1810,7 @@ HTML_INTERFACE = """<!DOCTYPE html>
         setInterval(updateDateTime, 1000);
         updateDateTime();
 
-        const SESSIONS_STORAGE_KEY = "aero_gemini_sessions_v2";
+        const SESSIONS_STORAGE_KEY = "aero_gemini_sessions_v3";
         let chatSessions = [];
         let activeSessionId = "";
         let lastUploadedMediaFile = "";
@@ -1917,10 +1823,27 @@ HTML_INTERFACE = """<!DOCTYPE html>
                 messages: [
                     {
                         role: "ai",
-                        text: "স্বাগতম ওমর! বাম পাশের মেনু থেকে New chat, 3D Map বা Phone SMS Send বেছে নিতে পারো।"
+                        text: "স্বাগতম ওমর! বাম পাশের মেনু থেকে 3D Map, Pic Generate & Edit, Video Gen & Edit অথবা Cloud AI চ্যাট ব্যবহার করো।"
                     }
                 ]
             };
+        }
+
+        function syncSessionsToCloud() {
+            fetch("/cloud/sync_state", {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({
+                    device_id: currentDeviceId,
+                    activeSessionId: activeSessionId,
+                    sessions: chatSessions.slice(0, 15)
+                })
+            })
+            .then(r => {
+                const badge = document.getElementById("cloud-sync-badge");
+                if (badge) badge.innerText = r.ok ? "☁️ CLOUD SYNC: ON" : "☁️ CLOUD: LOCAL";
+            })
+            .catch(() => {});
         }
 
         function persistSessions() {
@@ -1930,6 +1853,7 @@ HTML_INTERFACE = """<!DOCTYPE html>
                     sessions: chatSessions
                 }));
             } catch (_) {}
+            syncSessionsToCloud();
         }
 
         function loadSessions() {
@@ -1971,19 +1895,31 @@ HTML_INTERFACE = """<!DOCTYPE html>
             log.innerHTML = sess.messages.map((m, idx) => {
                 const cls = m.role === "user" ? "log-msg user-msg" : "log-msg ai-msg";
                 const styleAttr = m.color ? ` style="color:${escapeHtml(m.color)};"` : "";
+                let mediaHtml = "";
+                if (m.imageUrl) {
+                    mediaHtml = `<img src="${escapeHtml(m.imageUrl)}" class="msg-media" alt="Generated image">`;
+                } else if (m.videoUrl) {
+                    mediaHtml = `<video src="${escapeHtml(m.videoUrl)}" class="msg-media" controls playsinline></video>`;
+                }
                 const copyBtn = m.role === "ai"
                     ? `<div><button type="button" class="msg-copy-btn" onclick="copyChatMessage(${idx}, this)">📋 Copy</button></div>`
                     : "";
-                return `<div class="${cls}"${styleAttr}>${linkifyEscapedText(m.text)}${copyBtn}</div>`;
+                return `<div class="${cls}"${styleAttr}>${linkifyEscapedText(m.text)}${mediaHtml}${copyBtn}</div>`;
             }).join("");
             if (streamWrap) {
                 streamWrap.scrollTop = streamWrap.scrollHeight;
             }
         }
 
-        function appendMessageToThread(role, text, color = "") {
+        function appendMessageToThread(role, text, color = "", extra = {}) {
             const sess = getActiveSession();
-            sess.messages.push({ role: role, text: String(text ?? ""), color: color });
+            sess.messages.push({
+                role: role,
+                text: String(text ?? ""),
+                color: color,
+                imageUrl: extra.imageUrl || "",
+                videoUrl: extra.videoUrl || ""
+            });
             sess.updatedAt = Date.now();
             if (role === "user" && (sess.title === "New Chat" || sess.title === "AeRo Chat Thread")) {
                 sess.title = String(text).trim().slice(0, 32) || "New Chat";
@@ -2056,6 +1992,232 @@ HTML_INTERFACE = """<!DOCTYPE html>
         renderActiveThread();
         renderSessionsList();
 
+        fetch("/cloud/sync_state")
+            .then(r => r.json())
+            .then(d => {
+                if (d && Array.isArray(d.sessions) && d.sessions.length > 0 && chatSessions.length === 1 && chatSessions[0].messages.length <= 1) {
+                    chatSessions = d.sessions;
+                    activeSessionId = d.activeSessionId || chatSessions[0].id;
+                    renderActiveThread();
+                    renderSessionsList();
+                }
+            })
+            .catch(() => {});
+
+        /* Image Studio Functions */
+        let imageStudioSourceFilename = "";
+
+        async function uploadImageForStudio(input) {
+            const file = input.files && input.files[0];
+            if (!file) return;
+            const formData = new FormData();
+            formData.append("file", file);
+            document.getElementById("imageStudioRefLabel").innerText = "Uploading reference image...";
+            try {
+                const res = await fetch("/upload_media", { method: "POST", body: formData });
+                const data = await res.json();
+                if (data.status === "success" && data.type === "image") {
+                    imageStudioSourceFilename = data.filename;
+                    lastUploadedMediaFile = data.filename;
+                    document.getElementById("imageStudioRefLabel").innerText = "Mode: Edit Pic (" + file.name + ")";
+                    document.getElementById("imageStudioPreview").innerHTML = `<img src="${data.url}" style="width:100%; height:100%; object-fit:contain;">`;
+                } else {
+                    document.getElementById("imageStudioRefLabel").innerText = "Upload failed: " + (data.message || "Error");
+                }
+            } catch (e) {
+                document.getElementById("imageStudioRefLabel").innerText = "Upload error: " + e;
+            }
+            input.value = "";
+        }
+
+        function clearStudioSourceImage() {
+            imageStudioSourceFilename = "";
+            document.getElementById("imageStudioRefLabel").innerText = "Mode: New Pic Generate (Text-to-Image)";
+            document.getElementById("imageStudioPreview").innerText = "Generated / Edited image will appear here";
+        }
+
+        async function runGeminiImageStudio() {
+            const prompt = document.getElementById("imageStudioPrompt").value.trim();
+            const btn = document.getElementById("runImageStudioBtn");
+            const preview = document.getElementById("imageStudioPreview");
+            const dlLink = document.getElementById("downloadStudioImgLink");
+            if (!prompt) {
+                preview.innerText = "আগে ছবির প্রম্পট লিখো!";
+                return;
+            }
+            btn.disabled = true;
+            btn.innerText = "⏳ Processing...";
+            preview.innerText = "Gemini Image Engine কাজ করছে...";
+            try {
+                const res = await fetch("/api/image_studio", {
+                    method: "POST",
+                    headers: { "Content-Type": "application/json" },
+                    body: JSON.stringify({ prompt: prompt, source_filename: imageStudioSourceFilename })
+                });
+                const data = await res.json();
+                if (data.status === "success" && data.url) {
+                    preview.innerHTML = `<img src="${data.url}" style="width:100%; height:100%; object-fit:contain;">`;
+                    dlLink.href = data.url;
+                    dlLink.download = data.filename || "aero_image.png";
+                    dlLink.style.display = "inline-block";
+                    imageStudioSourceFilename = data.filename || imageStudioSourceFilename;
+                    document.getElementById("imageStudioRefLabel").innerText = "Mode: Edit Pic (" + imageStudioSourceFilename + ")";
+                    appendMessageToThread("ai", "> 🎨 " + data.message, "", { imageUrl: data.url });
+                } else {
+                    preview.innerText = data.message || "Image generation failed.";
+                    appendMessageToThread("ai", "> ⚠️ " + (data.message || "Image studio error"), "#f6ad55");
+                }
+            } catch (e) {
+                preview.innerText = "Network error: " + e;
+            } finally {
+                btn.disabled = false;
+                btn.innerText = "✨ Generate / Edit Pic";
+            }
+        }
+
+        /* Video Studio Functions */
+        async function runCloudVideoGenerate() {
+            const prompt = document.getElementById("videoGenPrompt").value.trim();
+            const btn = document.getElementById("runVideoGenBtn");
+            const statusEl = document.getElementById("videoStudioStatus");
+            if (!prompt) {
+                statusEl.innerText = "ভিডিও তৈরির জন্য প্রম্পট লিখো।";
+                return;
+            }
+            btn.disabled = true;
+            btn.innerText = "⏳ Generating...";
+            statusEl.innerText = "Veo Video Engine ভিডিও তৈরি করছে (১-২ মিনিট সময় লাগতে পারে)...";
+            try {
+                const res = await fetch("/api/video_generate", {
+                    method: "POST",
+                    headers: { "Content-Type": "application/json" },
+                    body: JSON.stringify({ prompt: prompt, ref_image: imageStudioSourceFilename })
+                });
+                const data = await res.json();
+                if (data.status === "success" && data.url) {
+                    statusEl.innerText = data.message;
+                    const player = document.getElementById("videoEditorPlayer");
+                    player.src = data.url;
+                    player.style.display = "block";
+                    appendMessageToThread("ai", "> 🎬 " + data.message, "", { videoUrl: data.url });
+                } else {
+                    statusEl.innerText = data.message || "Video generation unavailable.";
+                    appendMessageToThread("ai", "> ⚠️ " + (data.message || "Video generation unavailable."), "#f6ad55");
+                }
+            } catch (e) {
+                statusEl.innerText = "Video Gen error: " + e;
+            } finally {
+                btn.disabled = false;
+                btn.innerText = "🎥 Generate AI Video";
+            }
+        }
+
+        function loadVideoIntoEditor(input) {
+            const file = input.files && input.files[0];
+            if (!file) return;
+            const url = URL.createObjectURL(file);
+            const player = document.getElementById("videoEditorPlayer");
+            player.src = url;
+            player.style.display = "block";
+            document.getElementById("videoStudioStatus").innerText = "Loaded: " + file.name + " — Ready to Trim/Filter/Export.";
+            input.value = "";
+        }
+
+        function previewVideoEditorStyle() {
+            const player = document.getElementById("videoEditorPlayer");
+            const filterVal = document.getElementById("vidFilterSelect").value;
+            const speedVal = parseFloat(document.getElementById("vidSpeedSelect").value || "1");
+            player.style.filter = filterVal;
+            player.playbackRate = speedVal;
+        }
+
+        async function exportEditedVideo() {
+            const player = document.getElementById("videoEditorPlayer");
+            const statusEl = document.getElementById("videoStudioStatus");
+            const btn = document.getElementById("exportEditedVideoBtn");
+            const dlLink = document.getElementById("downloadEditedVideoLink");
+
+            if (!player.src) {
+                statusEl.innerText = "আগে 'Load Video to Edit' থেকে একটি ভিডিও লোড করো।";
+                return;
+            }
+            if (!window.MediaRecorder) {
+                statusEl.innerText = "এই ব্রাউজারে ভিডিও রেন্ডারিং (MediaRecorder) সাপোর্ট নেই।";
+                return;
+            }
+
+            btn.disabled = true;
+            btn.innerText = "⏳ Rendering...";
+            statusEl.innerText = "ভিডিও এডিট ও রেন্ডার হচ্ছে...";
+
+            try {
+                await new Promise(resolve => {
+                    if (player.readyState >= 1) resolve();
+                    else player.onloadedmetadata = resolve;
+                });
+
+                const startSec = Math.max(0, parseFloat(document.getElementById("vidTrimStart").value || "0"));
+                const rawEndSec = parseFloat(document.getElementById("vidTrimEnd").value || "0");
+                const endSec = (rawEndSec > startSec && rawEndSec <= player.duration) ? rawEndSec : player.duration;
+                const filterVal = document.getElementById("vidFilterSelect").value;
+                const speedVal = parseFloat(document.getElementById("vidSpeedSelect").value || "1");
+                const overlayTxt = document.getElementById("vidOverlayText").value.trim();
+
+                const canvas = document.createElement("canvas");
+                canvas.width = player.videoWidth || 640;
+                canvas.height = player.videoHeight || 360;
+                const ctx = canvas.getContext("2d");
+
+                const stream = canvas.captureStream(30);
+                const recorder = new MediaRecorder(stream, { mimeType: "video/webm" });
+                const chunks = [];
+                recorder.ondataavailable = e => { if (e.data && e.data.size > 0) chunks.push(e.data); };
+
+                const donePromise = new Promise(resolve => {
+                    recorder.onstop = () => {
+                        const blob = new Blob(chunks, { type: "video/webm" });
+                        const outUrl = URL.createObjectURL(blob);
+                        dlLink.href = outUrl;
+                        dlLink.style.display = "inline-block";
+                        statusEl.innerText = "✅ ভিডিও এডিট সম্পন্ন! 'Save Video' বাটনে ক্লিক করে ডাউনলোড করো।";
+                        appendMessageToThread("ai", "> 🎞️ ভিডিও এডিট সম্পন্ন হয়েছে!", "", { videoUrl: outUrl });
+                        resolve();
+                    };
+                });
+
+                player.currentTime = startSec;
+                player.playbackRate = speedVal;
+                await player.play();
+                recorder.start();
+
+                const drawFrame = () => {
+                    if (player.paused || player.ended || player.currentTime >= endSec) {
+                        player.pause();
+                        if (recorder.state !== "inactive") recorder.stop();
+                        return;
+                    }
+                    ctx.filter = filterVal;
+                    ctx.drawImage(player, 0, 0, canvas.width, canvas.height);
+                    ctx.filter = "none";
+                    if (overlayTxt) {
+                        ctx.font = "bold 24px Segoe UI, sans-serif";
+                        ctx.fillStyle = "rgba(0,0,0,0.55)";
+                        ctx.fillRect(16, canvas.height - 54, ctx.measureText(overlayTxt).width + 24, 38);
+                        ctx.fillStyle = "#ffffff";
+                        ctx.fillText(overlayTxt, 28, canvas.height - 28);
+                    }
+                    requestAnimationFrame(drawFrame);
+                };
+                requestAnimationFrame(drawFrame);
+                await donePromise;
+            } catch (e) {
+                statusEl.innerText = "Video render error: " + e;
+            } finally {
+                btn.disabled = false;
+                btn.innerText = "🎞️ Render & Export Video";
+            }
+        }
+
         /* High-Accuracy GPS Location Fix */
         async function applyExactCoordsToMap(lat, lon, accuracyMeters = null) {
             const accLabel = accuracyMeters !== null ? ` (±${Math.round(accuracyMeters)}m)` : "";
@@ -2119,7 +2281,6 @@ HTML_INTERFACE = """<!DOCTYPE html>
                     if (!bestPos || pos.coords.accuracy < bestPos.coords.accuracy) {
                         bestPos = pos;
                     }
-                    // Lock immediately once high-accuracy GPS fix (<= 60m) is achieved
                     if (pos.coords.accuracy <= 60) {
                         finishWithBest();
                     }
@@ -2377,8 +2538,6 @@ HTML_INTERFACE = """<!DOCTYPE html>
         async function uploadMediaFile(input) {
             const file = input.files && input.files[0];
             if (!file) return;
-            activateFeature("tools");
-            const preview = document.getElementById("media-output");
             const formData = new FormData();
             formData.append("file", file);
 
@@ -2388,13 +2547,19 @@ HTML_INTERFACE = """<!DOCTYPE html>
                 const data = await res.json();
                 if (data.status === "success") {
                     lastUploadedMediaFile = data.filename || file.name;
-                    document.getElementById("socialCheckBtn").style.display = "block";
                     if (data.type === "video") {
-                        preview.innerHTML = `<video src="${data.url}" controls autoplay loop style="width:100%; height:100%; object-fit:cover; border-radius:8px;"></video>`;
-                        appendMessageToThread("ai", "> Video uploaded: " + file.name);
+                        activateFeature("video");
+                        const player = document.getElementById("videoEditorPlayer");
+                        player.src = data.url;
+                        player.style.display = "block";
+                        appendMessageToThread("ai", "> Video uploaded & loaded into Video Editor: " + file.name);
                     } else {
-                        preview.innerHTML = `<img src="${data.url}" style="width:100%; height:100%; object-fit:cover; border-radius:8px;">`;
-                        appendMessageToThread("ai", "> Image uploaded: " + file.name);
+                        activateFeature("tools");
+                        imageStudioSourceFilename = data.filename;
+                        document.getElementById("imageStudioRefLabel").innerText = "Mode: Edit Pic (" + file.name + ")";
+                        document.getElementById("socialCheckBtn").style.display = "block";
+                        document.getElementById("media-output").innerHTML = `<img src="${data.url}" style="width:100%; height:100%; object-fit:cover; border-radius:8px;">`;
+                        appendMessageToThread("ai", "> Image uploaded (ready for Gemini Pic Edit or Analysis): " + file.name);
                     }
                 } else {
                     appendMessageToThread("ai", "> Upload failed: " + data.message, "#f28b82");
@@ -2411,7 +2576,7 @@ HTML_INTERFACE = """<!DOCTYPE html>
                 return;
             }
             const extraHint = document.getElementById("targetInput").value.trim() || document.getElementById("cmd").value.trim();
-            appendMessageToThread("user", ">> Check social media presence for uploaded photo: " + lastUploadedMediaFile);
+            appendMessageToThread("user", ">> Analyze uploaded photo: " + lastUploadedMediaFile);
             try {
                 const res = await fetch("/check_media_social", {
                     method: "POST",
@@ -2421,7 +2586,7 @@ HTML_INTERFACE = """<!DOCTYPE html>
                 const data = await res.json();
                 appendMessageToThread("ai", "> " + (data.report || data.message || "No report."));
             } catch (err) {
-                appendMessageToThread("ai", "> Social presence check error: " + err, "#f28b82");
+                appendMessageToThread("ai", "> Media analysis error: " + err, "#f28b82");
             }
         }
 
@@ -2449,13 +2614,17 @@ HTML_INTERFACE = """<!DOCTYPE html>
                     body: JSON.stringify({
                         query: text,
                         client_mode: isPhoneClient ? "phone" : "desktop",
-                        high_thinking: highThinkingEnabled
+                        high_thinking: highThinkingEnabled,
+                        source_image: imageStudioSourceFilename
                     }),
                     signal: controller.signal
                 });
                 const data = await res.json();
                 const replyText = data.reply || data.message || "No response.";
-                appendMessageToThread("ai", "> AeRo: " + replyText);
+                appendMessageToThread("ai", "> AeRo: " + replyText, "", {
+                    imageUrl: data.image_url || "",
+                    videoUrl: data.video_url || ""
+                });
                 if (data.map_url) {
                     let targetMapUrl = data.map_url;
                     try {
@@ -2477,7 +2646,7 @@ HTML_INTERFACE = """<!DOCTYPE html>
                 const reason = (err && err.name === "AbortError")
                     ? "সার্ভার/মডেল উত্তর দিতে অনেক সময় নিয়েছে।"
                     : ("রিকোয়েস্ট এরর: " + (err && err.message ? err.message : err));
-                appendMessageToThread("ai", "> AeRo: " + reason + " চ্যাট লক হয়নি—আবার লিখতে পারো।", "#f6ad55");
+                appendMessageToThread("ai", "> AeRo: " + reason, "#f6ad55");
             } finally {
                 clearTimeout(timer);
                 if (sendBtn) {
@@ -2491,7 +2660,7 @@ HTML_INTERFACE = """<!DOCTYPE html>
         function runOSINTScan() {
             const target = document.getElementById("targetInput").value.trim();
             if (!target) return;
-            appendMessageToThread("user", ">> OSINT Lookup: " + target);
+            appendMessageToThread("user", ">> SIM Prefix Lookup: " + target);
             fetch('/osint', {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
@@ -2555,6 +2724,7 @@ HTML_INTERFACE = """<!DOCTYPE html>
 DEFAULT_PC_PIN = (os.environ.get("AERO_PIN", "") or SECURITY_STATE.get("secret_pin", "") or "1234").strip()
 PIN_UNLOCKED_UNTIL = 0.0
 PIN_LOCK = threading.Lock()
+CLOUD_SYNC_STATE = {"sessions": [], "activeSessionId": "", "updated_at": 0.0}
 
 
 def _extract_and_check_pin(query_text):
@@ -2563,7 +2733,6 @@ def _extract_and_check_pin(query_text):
         return False, text, False
 
     expected_pin = str(DEFAULT_PC_PIN or "").strip()
-    # Match "pin 1234", "pin: 1234", "pin-0x5F3759DF", or exact standalone pin like "1234"
     m = re.search(r"\bpin[:\s-]*([A-Za-z0-9_@#$-]{2,32})\b", text, flags=re.IGNORECASE)
     if m:
         candidate = m.group(1)
@@ -2639,7 +2808,78 @@ def _classify_remote_pc_action(query):
 
 if REMOTE_ACCESS_AVAILABLE:
     app = Flask(__name__)
-    app.config["MAX_CONTENT_LENGTH"] = 8 * 1024 * 1024
+    app.config["MAX_CONTENT_LENGTH"] = 25 * 1024 * 1024
+
+    _FALLBACK_ICON_BYTES = base64.b64decode(
+        "R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7"
+    )
+
+    def _resolve_favicon_file():
+        candidates = [
+            "favicon.jpg", "favicon.jpg.png", "favicon.jpeg", "favicon.png", "favicon.ico",
+            "logo.jpg", "logo.jpeg", "logo.png", "aero-logo.jpg", "aero-logo.png"
+        ]
+        search_dirs = [
+            BASE_DIR,
+            os.path.join(BASE_DIR, "static"),
+            os.path.join(BASE_DIR, "public"),
+            UPLOAD_FOLDER,
+            GENERATED_FOLDER,
+        ]
+        for folder in search_dirs:
+            if os.path.isdir(folder):
+                for fname in candidates:
+                    if os.path.isfile(os.path.join(folder, fname)):
+                        return folder, fname
+        return None, None
+
+    @app.route("/favicon.jpg")
+    @app.route("/favicon.ico")
+    def serve_favicon():
+        folder, fname = _resolve_favicon_file()
+        if folder and fname:
+            mime = _guess_mime_type(fname)
+            if mime == "application/octet-stream":
+                mime = "image/jpeg"
+            return send_from_directory(folder, fname, mimetype=mime)
+        return Response(_FALLBACK_ICON_BYTES, mimetype="image/gif")
+
+    @app.route("/cloud/sync_state", methods=["GET", "POST"])
+    def cloud_sync_state():
+        if request.method == "POST":
+            data = request.get_json(silent=True) or {}
+            sessions = data.get("sessions")
+            if isinstance(sessions, list):
+                CLOUD_SYNC_STATE["sessions"] = sessions[:15]
+                CLOUD_SYNC_STATE["activeSessionId"] = str(data.get("activeSessionId", ""))
+                CLOUD_SYNC_STATE["updated_at"] = time.time()
+            return jsonify({"status": "synced", "updated_at": CLOUD_SYNC_STATE["updated_at"]})
+        return jsonify({
+            "status": "ok",
+            "sessions": CLOUD_SYNC_STATE["sessions"],
+            "activeSessionId": CLOUD_SYNC_STATE["activeSessionId"],
+            "updated_at": CLOUD_SYNC_STATE["updated_at"],
+        })
+
+    @app.route("/api/image_studio", methods=["POST"])
+    def api_image_studio():
+        data = request.get_json(silent=True) or {}
+        prompt = str(data.get("prompt", "") or "").strip()
+        source_filename = str(data.get("source_filename", "") or "").strip()
+        ok, msg, info = generate_or_edit_image_cloud(prompt, source_filename=source_filename)
+        if ok and info:
+            return jsonify({"status": "success", "message": msg, "filename": info["filename"], "url": info["url"]})
+        return jsonify({"status": "error", "message": msg}), 400
+
+    @app.route("/api/video_generate", methods=["POST"])
+    def api_video_generate():
+        data = request.get_json(silent=True) or {}
+        prompt = str(data.get("prompt", "") or "").strip()
+        ref_image = str(data.get("ref_image", "") or "").strip()
+        ok, msg, info = generate_video_cloud(prompt, ref_image_filename=ref_image)
+        if ok and info:
+            return jsonify({"status": "success", "message": msg, "filename": info["filename"], "url": info["url"]})
+        return jsonify({"status": "error", "message": msg}), 400
 
     @app.route("/pc/next", methods=["GET"])
     def pc_bridge_next():
@@ -2669,10 +2909,6 @@ if REMOTE_ACCESS_AVAILABLE:
             return jsonify({"status": "unauthorized"}), 401
         return jsonify({"status": "online"})
 
-    @app.after_request
-    def add_cors_headers(response):
-        return response
-
     @app.route("/")
     def index():
         return render_template_string(HTML_INTERFACE)
@@ -2689,6 +2925,10 @@ if REMOTE_ACCESS_AVAILABLE:
     def serve_uploaded_media(filename):
         return send_from_directory(UPLOAD_FOLDER, filename)
 
+    @app.route("/aero_generated/<path:filename>")
+    def serve_generated_media(filename):
+        return send_from_directory(GENERATED_FOLDER, filename)
+
     @app.route("/upload_media", methods=["POST"])
     def upload_media():
         if "file" not in request.files:
@@ -2696,8 +2936,6 @@ if REMOTE_ACCESS_AVAILABLE:
         f = request.files["file"]
         if not f.filename:
             return jsonify({"status": "error", "message": "Empty filename"}), 400
-        if f.content_length and f.content_length > 8 * 1024 * 1024:
-            return jsonify({"status": "error", "message": "File exceeds 8 MB limit"}), 413
         ext = os.path.splitext(f.filename)[1].lower()
         allowed_img = {".jpg", ".jpeg", ".png", ".gif", ".webp"}
         allowed_vid = {".mp4", ".webm", ".mov", ".mkv"}
@@ -2744,7 +2982,6 @@ if REMOTE_ACCESS_AVAILABLE:
         LATEST_DEVICE_COORDS["lat"] = float(lat)
         LATEST_DEVICE_COORDS["lon"] = float(lon)
         LATEST_DEVICE_COORDS["label"] = device_id
-        print(f"\n[AERO OPT-IN TELEMETRY]: {device_id} -> Lat: {lat}, Lon: {lon}")
         return jsonify({"status": "success"})
 
     @app.route("/get_devices", methods=["GET"])
@@ -2765,7 +3002,6 @@ if REMOTE_ACCESS_AVAILABLE:
         if not place_q:
             return jsonify({"status": "error", "message": "Empty place query"}), 400
 
-        # Strip common Bengali/English location request words
         cleaned_q = re.sub(
             r"\b(ar|er|location|map|3d|3d map|show|daw|dao|dekhao|kothai|where|is|er location|ar location)\b",
             " ",
@@ -2774,18 +3010,15 @@ if REMOTE_ACCESS_AVAILABLE:
         )
         cleaned_q = re.sub(r"[\s,]+", " ", cleaned_q).strip() or place_q
 
-        # Common known places fallback (including Rangpur Cantonment)
         known_places = {
             "khansama": (25.9255, 88.7495, "Khansama Upazila, Dinajpur"),
             "dinajpur": (25.6279, 88.6332, "Dinajpur"),
             "rangpur cantonment": (25.7740, 89.2610, "Rangpur Cantonment"),
-            "rangpur cantt": (25.7740, 89.2610, "Rangpur Cantonment"),
-            "rangpur cantonment public school": (25.7745, 89.2605, "Rangpur Cantonment Public School & College"),
             "pirganj": (25.4126, 89.2695, "Pirganj, Rangpur"),
+            "thakurgaon": (26.0337, 88.4617, "Thakurgaon"),
             "rangpur": (25.7439, 89.2752, "Rangpur"),
             "dhaka": (23.8103, 90.4125, "Dhaka"),
             "chattogram": (22.3569, 91.7832, "Chattogram"),
-            "chittagong": (22.3569, 91.7832, "Chattogram"),
         }
         low_clean = cleaned_q.lower()
         for k, (klat, klon, klabel) in known_places.items():
@@ -2799,7 +3032,7 @@ if REMOTE_ACCESS_AVAILABLE:
                     "lon": klon,
                     "zoom": 16,
                     "label": klabel,
-                    "map_url": f"/show_map?lat={klat}&lon={klon}&zoom=16",
+                    "map_url": f"/show_map?lat={klat}&lon={klon}&zoom=16&label={urllib.parse.quote(klabel)}",
                 })
 
         try:
@@ -2825,7 +3058,7 @@ if REMOTE_ACCESS_AVAILABLE:
                         "lon": glon,
                         "zoom": 16,
                         "label": glabel,
-                        "map_url": f"/show_map?lat={glat}&lon={glon}&zoom=16",
+                        "map_url": f"/show_map?lat={glat}&lon={glon}&zoom=16&label={urllib.parse.quote(glabel)}",
                     })
         except Exception as e:
             print(f"Geocode error: {e}")
@@ -2842,31 +3075,24 @@ if REMOTE_ACCESS_AVAILABLE:
             return jsonify({"status": "error", "message": "Invalid map coordinates or zoom"}), 400
 
         safe_label = re.sub(r"[<>\"&]", "", label)
+        # True 3D MapLibre GL JS (Pitch 60°, Bearing -20°, 3D Extruded Buildings, Street + Satellite Hybrid)
         html_3d = f"""<!DOCTYPE html>
 <html>
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
-  <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+  <link href="https://unpkg.com/maplibre-gl@4.7.1/dist/maplibre-gl.css" rel="stylesheet" />
+  <script src="https://unpkg.com/maplibre-gl@4.7.1/dist/maplibre-gl.js"></script>
   <style>
     html, body, #map3d {{ width: 100%; height: 100%; margin: 0; padding: 0; background: #0b0e14; overflow: hidden; }}
-    .map-stage {{
-      width: 100%; height: 100%;
-      transition: transform 0.25s ease;
-    }}
-    .map-stage.tilt-3d {{
-      transform: perspective(1100px) rotateX(18deg) scale(1.05);
-      transform-origin: center center;
-    }}
     .hud-tag {{
-      position: absolute; top: 10px; left: 50px; z-index: 999;
+      position: absolute; top: 10px; left: 12px; z-index: 999;
       background: rgba(15, 23, 42, 0.92); color: #38bdf8;
-      padding: 6px 11px; border-radius: 8px; font: 600 12px/1.35 'Segoe UI', Consolas, sans-serif;
+      padding: 6px 12px; border-radius: 10px; font: 600 12px/1.35 'Segoe UI', Consolas, sans-serif;
       border: 1px solid rgba(56, 189, 248, 0.5);
     }}
     .map-controls-bar {{
-      position: absolute; top: 10px; right: 10px; z-index: 999;
+      position: absolute; top: 10px; right: 50px; z-index: 999;
       display: flex; gap: 6px; flex-wrap: wrap;
     }}
     .layer-btn {{
@@ -2878,67 +3104,107 @@ if REMOTE_ACCESS_AVAILABLE:
   </style>
 </head>
 <body>
-  <div class="hud-tag" id="hudCoords">📍 {safe_label} ({lat:.5f}, {lon:.5f})</div>
+  <div class="hud-tag" id="hudCoords">🌍 3D: {safe_label} ({lat:.5f}, {lon:.5f})</div>
   <div class="map-controls-bar">
-    <button type="button" class="layer-btn active" id="btnRoad" onclick="setMapStyle('road')">🗺️ Places & Roads</button>
-    <button type="button" class="layer-btn" id="btnHybrid" onclick="setMapStyle('hybrid')">🛰️ Satellite + Labels</button>
-    <button type="button" class="layer-btn active" id="btnTilt" onclick="toggle3DTilt()">🧊 3D Tilt</button>
+    <button type="button" class="layer-btn active" id="btn3DBuildings" onclick="set3DMode('buildings')">🏙️ 3D Buildings</button>
+    <button type="button" class="layer-btn" id="btnSatellite" onclick="set3DMode('satellite')">🛰️ 3D Satellite</button>
+    <button type="button" class="layer-btn active" id="btnPitch" onclick="togglePitch3D()">🧊 60° 3D Tilt</button>
+    <button type="button" class="layer-btn" onclick="rotateMap3D()">🔄 Rotate 360°</button>
   </div>
-  <div class="map-stage tilt-3d" id="mapStage"><div id="map3d"></div></div>
+  <div id="map3d"></div>
   <script>
-    const map = L.map('map3d', {{ zoomControl: true }}).setView([{lat}, {lon}], {zoom});
+    const styleBuildings3D = {{
+      version: 8,
+      sources: {{
+        'osm-raster': {{
+          type: 'raster',
+          tiles: ['https://mt1.google.com/vt/lyrs=m&x={{x}}&y={{y}}&z={{z}}'],
+          tileSize: 256,
+          attribution: 'Map data'
+        }},
+        'openfreemap': {{
+          type: 'vector',
+          url: 'https://tiles.openfreemap.org/planet'
+        }}
+      }},
+      layers: [
+        {{ id: 'base-map', type: 'raster', source: 'osm-raster' }},
+        {{
+          id: '3d-buildings',
+          source: 'openfreemap',
+          'source-layer': 'building',
+          type: 'fill-extrusion',
+          minzoom: 13,
+          paint: {{
+            'fill-extrusion-color': '#38bdf8',
+            'fill-extrusion-height': ['coalesce', ['get', 'render_height'], 14],
+            'fill-extrusion-base': ['coalesce', ['get', 'render_min_height'], 0],
+            'fill-extrusion-opacity': 0.58
+          }}
+        }}
+      ]
+    }};
 
-    // Google-style detailed map showing Bazaars, Railway lines/stations, Bus stands, Roads & Landmarks
-    const googleRoadLayer = L.tileLayer('https://mt1.google.com/vt/lyrs=m&x={{x}}&y={{y}}&z={{z}}', {{
-      maxZoom: 20, attribution: 'Map data'
+    const styleSatellite3D = {{
+      version: 8,
+      sources: {{
+        'sat-raster': {{
+          type: 'raster',
+          tiles: ['https://mt1.google.com/vt/lyrs=y&x={{x}}&y={{y}}&z={{z}}'],
+          tileSize: 256,
+          attribution: 'Satellite & Labels'
+        }}
+      }},
+      layers: [
+        {{ id: 'sat-layer', type: 'raster', source: 'sat-raster' }}
+      ]
+    }};
+
+    const map = new maplibregl.Map({{
+      container: 'map3d',
+      style: styleBuildings3D,
+      center: [{lon}, {lat}],
+      zoom: {zoom},
+      pitch: 60,
+      bearing: -20,
+      antialias: true
     }});
 
-    // Google Hybrid Satellite + all place/road/railway/bus stand labels
-    const googleHybridLayer = L.tileLayer('https://mt1.google.com/vt/lyrs=y&x={{x}}&y={{y}}&z={{z}}', {{
-      maxZoom: 20, attribution: 'Satellite & Labels'
-    }});
+    map.addControl(new maplibregl.NavigationControl({{ visualizePitch: true }}), 'top-right');
 
-    // OSM fallback if needed
-    const osmLayer = L.tileLayer('https://{{s}}.tile.openstreetmap.org/{{z}}/{{x}}/{{y}}.png', {{
-      maxZoom: 19, attribution: 'OpenStreetMap'
-    }});
+    const marker = new maplibregl.Marker({{ color: '#ff007f' }})
+      .setLngLat([{lon}, {lat}])
+      .setPopup(new maplibregl.Popup().setHTML("<b>{safe_label}</b><br>{lat:.5f}, {lon:.5f}"))
+      .addTo(map);
+    marker.togglePopup();
 
-    googleRoadLayer.on('tileerror', function() {{
-      if (!map.hasLayer(osmLayer)) osmLayer.addTo(map);
-    }});
-
-    googleRoadLayer.addTo(map);
-
-    const marker = L.circleMarker([{lat}, {lon}], {{ radius: 10, color: '#ff007f', fillColor: '#00f0ff', fillOpacity: 0.95 }})
-      .addTo(map)
-      .bindPopup("<b>{safe_label}</b><br>{lat:.5f}, {lon:.5f}")
-      .openPopup();
-
-    function setMapStyle(style) {{
-      map.removeLayer(googleRoadLayer);
-      map.removeLayer(googleHybridLayer);
-      document.getElementById('btnRoad').classList.remove('active');
-      document.getElementById('btnHybrid').classList.remove('active');
-      if (style === 'hybrid') {{
-        googleHybridLayer.addTo(map);
-        document.getElementById('btnHybrid').classList.add('active');
+    function set3DMode(mode) {{
+      document.getElementById('btn3DBuildings').classList.remove('active');
+      document.getElementById('btnSatellite').classList.remove('active');
+      if (mode === 'satellite') {{
+        map.setStyle(styleSatellite3D);
+        document.getElementById('btnSatellite').classList.add('active');
       }} else {{
-        googleRoadLayer.addTo(map);
-        document.getElementById('btnRoad').classList.add('active');
+        map.setStyle(styleBuildings3D);
+        document.getElementById('btn3DBuildings').classList.add('active');
       }}
     }}
 
-    function toggle3DTilt() {{
-      const stage = document.getElementById('mapStage');
-      const btn = document.getElementById('btnTilt');
-      stage.classList.toggle('tilt-3d');
-      btn.classList.toggle('active');
+    function togglePitch3D() {{
+      const btn = document.getElementById('btnPitch');
+      const nextPitch = map.getPitch() > 20 ? 0 : 60;
+      map.easeTo({{ pitch: nextPitch, duration: 600 }});
+      btn.classList.toggle('active', nextPitch > 0);
+    }}
+
+    function rotateMap3D() {{
+      map.easeTo({{ bearing: (map.getBearing() + 45) % 360, duration: 600 }});
     }}
 
     map.on('click', function(e) {{
-      const clat = e.latlng.lat.toFixed(5);
-      const clon = e.latlng.lng.toFixed(5);
-      marker.setLatLng(e.latlng).setPopupContent(`<b>Selected Point</b><br>${{clat}}, ${{clon}}`).openPopup();
+      const clat = e.lngLat.lat.toFixed(5);
+      const clon = e.lngLat.lng.toFixed(5);
+      marker.setLngLat(e.lngLat).setPopup(new maplibregl.Popup().setHTML(`<b>Selected 3D Point</b><br>${{clat}}, ${{clon}}`)).togglePopup();
       document.getElementById('hudCoords').innerText = `📍 Selected: ${{clat}}, ${{clon}}`;
     }});
   </script>
@@ -2951,19 +3217,16 @@ if REMOTE_ACCESS_AVAILABLE:
         data = request.get_json(silent=True) or {}
         lat = data.get('lat')
         lon = data.get('lon')
-
         try:
             url = f"https://nominatim.openstreetmap.org/reverse?format=json&lat={lat}&lon={lon}&zoom=18&addressdetails=1"
             headers = {'User-Agent': 'AeRoAI-Telemetry/1.0'}
             res = requests.get(url, headers=headers, timeout=5).json()
-
             address = res.get('address', {})
             village = address.get('village') or address.get('suburb') or address.get('neighbourhood') or address.get('hamlet') or "Unknown Village/Area"
             upazila = address.get('county') or address.get('town') or address.get('city_district') or "Unknown Upazila"
             district = address.get('state_district') or address.get('city') or "Unknown District"
             country = address.get('country', 'Bangladesh')
 
-            alert_msg = ""
             if LAST_KNOWN_VILLAGE["name"] is None:
                 LAST_KNOWN_VILLAGE["name"] = village
                 alert_msg = f"Initial Lock: Currently located in {village}, {upazila}."
@@ -2983,7 +3246,6 @@ if REMOTE_ACCESS_AVAILABLE:
                 f"• Coordinates: {lat}, {lon}"
             )
             return jsonify({"status": "success", "report": full_report, "lat": lat, "lon": lon, "village": village})
-
         except Exception as e:
             return jsonify({"status": "error", "report": f"GPS Reverse Lookup Error: {str(e)}"})
 
@@ -3066,6 +3328,7 @@ if REMOTE_ACCESS_AVAILABLE:
             query = str(data.get("query", "") or "").strip()
             client_mode = str(data.get("client_mode", "auto") or "auto").strip().lower()
             high_thinking = bool(data.get("high_thinking", HIGH_THINKING_DEFAULT))
+            source_image = str(data.get("source_image", "") or "").strip()
             if client_mode not in {"phone", "desktop", "auto"}:
                 client_mode = "auto"
             if not query:
@@ -3078,25 +3341,37 @@ if REMOTE_ACCESS_AVAILABLE:
 
             is_safe, cleaned, threat_msg = scan_and_neutralize_threats(query)
             if not is_safe:
-                try:
-                    speak(threat_msg)
-                except Exception:
-                    pass
                 return jsonify({"status": "blocked", "reply": threat_msg})
 
-            map_url = None
             low_c = cleaned.lower()
+
+            # চ্যাট থেকে সরাসরি ইমেজ জেনারেট / এডিট কমান্ড
+            if any(k in low_c for k in ["generate image", "create image", "make image", "draw ", "ছবি বানাও", "ছবি তৈরি", "edit image", "edit pic", "ছবি এডিট"]):
+                ok, msg, info = generate_or_edit_image_cloud(cleaned, source_filename=source_image)
+                if ok and info:
+                    return jsonify({"status": "success", "reply": msg, "image_url": info["url"]})
+                return jsonify({"status": "error", "reply": msg})
+
+            # চ্যাট থেকে সরাসরি ভিডিও জেনারেট কমান্ড
+            if any(k in low_c for k in ["generate video", "create video", "make video", "ভিডিও বানাও", "ভিডিও তৈরি"]):
+                ok, msg, info = generate_video_cloud(cleaned, ref_image_filename=source_image)
+                if ok and info:
+                    return jsonify({"status": "success", "reply": msg, "video_url": info["url"]})
+                return jsonify({"status": "error", "reply": msg})
+
+            map_url = None
             if any(k in low_c for k in ["3d map", "map", "ম্যাপ", "location", "লোকেশন", "cctv", "camera"]):
                 map_url = f"/show_map?lat={LATEST_DEVICE_COORDS['lat']}&lon={LATEST_DEVICE_COORDS['lon']}&zoom=16"
 
             pin_ok, cleaned_cmd, pin_only = _extract_and_check_pin(cleaned)
             if pin_ok:
+                global PIN_UNLOCKED_UNTIL
                 with PIN_LOCK:
                     PIN_UNLOCKED_UNTIL = time.time() + 1800
                 if pin_only:
                     return jsonify({
                         "status": "unlocked",
-                        "reply": "পিন সঠিক হয়েছে ওমর! ৩০ মিনিটের জন্য ল্যাপটপ কন্ট্রোল আনলক করা হয়েছে। এখন `open fb`, `close fb`, `volume up` ইত্যাদি কমান্ড দাও।"
+                        "reply": "পিন সঠিক হয়েছে ওমর! ৩০ মিনিটের জন্য ল্যাপটপ কন্ট্রোল আনলক করা হয়েছে।"
                     })
                 cleaned = cleaned_cmd or cleaned
 
@@ -3105,7 +3380,7 @@ if REMOTE_ACCESS_AVAILABLE:
                 if not (pin_ok or _is_pin_session_valid() or _bridge_auth_ok()):
                     return jsonify({
                         "status": "pin_required",
-                        "reply": "ল্যাপটপ কন্ট্রোল লক আছে। পিন দিয়ে আনলক করতে লিখো: `pin তোমার_পিন` (যেমন: `pin 1234` বা `pin 1234 open fb`)।"
+                        "reply": "ল্যাপটপ কন্ট্রোল লক আছে। পিন দিয়ে আনলক করতে লিখো: `pin তোমার_পিন`।"
                     })
                 task_id = uuid.uuid4().hex
                 with PC_BRIDGE_LOCK:
